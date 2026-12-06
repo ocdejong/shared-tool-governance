@@ -46,6 +46,7 @@ it('boots with package defaults and caches an env-backed published override', fu
         $defaults = [
             'grant_lifetime_minutes' => 5,
             'approval_lifetime_minutes' => 15,
+            'approval_deadline_max_minutes' => 2880,
             'retention_days' => 30,
             'schedule' => [
                 'recover_approvals' => '* * * * *',
@@ -68,6 +69,7 @@ it('boots with package defaults and caches an env-backed published override', fu
             ->and($cached['config']->get('shared-tool-governance'))->toBe([
                 'grant_lifetime_minutes' => 5,
                 'approval_lifetime_minutes' => '7',
+                'approval_deadline_max_minutes' => 2880,
                 'retention_days' => 30,
                 'schedule' => $defaults['schedule'],
             ])

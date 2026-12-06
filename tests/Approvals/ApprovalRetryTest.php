@@ -147,6 +147,7 @@ it('redelivers an abandoned resume and executes the frozen call only once', func
         'maxExceptions' => null,
         'timeout' => null,
     ]);
+    unset($legacy['countCrashesAsExceptions']);
     $queue->pushRaw(json_encode($legacy, JSON_THROW_ON_ERROR));
     runApprovalWorker();
     expect($host->executions)->toHaveCount(1)
