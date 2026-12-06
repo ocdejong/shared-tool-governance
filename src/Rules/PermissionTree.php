@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Ocdejong\SharedToolGovernance\Rules;
 
 use Closure;
+use InvalidArgumentException;
+use JsonException;
 use Ocdejong\SharedToolGovernance\Contracts\RuleEvaluator;
 use Ocdejong\SharedToolGovernance\Data\ResourceReference;
 use Ocdejong\SharedToolGovernance\Data\RuleEvaluation;
@@ -12,9 +14,16 @@ use Ocdejong\SharedToolGovernance\Data\Scope;
 use Ocdejong\SharedToolGovernance\Data\Verdict;
 use Ocdejong\SharedToolGovernance\Models\GovernanceResourceBinding;
 use Ocdejong\SharedToolGovernance\Tools\ToolRegistry;
+use stdClass;
 
 final readonly class PermissionTree
 {
+    private const FILE_VERDICTS = [
+        'allow' => Verdict::ALLOW,
+        'ask' => Verdict::DELEGATE,
+        'deny' => Verdict::DENY,
+    ];
+
     public function __construct(
         private ToolRegistry $registry,
         private ResourceRules $rules,
@@ -35,9 +44,63 @@ final readonly class PermissionTree
         );
     }
 
-    private function snapshot(Scope $scope, ResourceReference $resource, RuleSettings $settings): PermissionTreeSnapshot
+    public function readFile(Scope $scope, ResourceReference $resource): string
     {
-        $evaluate = $this->evaluator($scope, $resource, $settings);
+        $settings = $this->rules->getRules($scope, $resource);
+        $rules = array_intersect_key($settings->rules, $this->toolsByKey());
+        ksort($rules, SORT_STRING);
+
+        return json_encode([
+            'resource' => ['type' => $resource->type, 'id' => $resource->id],
+            'revision' => $settings->revision,
+            'enabled' => $settings->enabled,
+            'rules' => (object) array_map(static fn (Verdict $verdict) => array_search($verdict, self::FILE_VERDICTS, true), $rules),
+        ], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)."\n";
+    }
+
+    public function applyFile(Scope $scope, ResourceReference $resource, string $json): PermissionTreeSnapshot
+    {
+        try {
+            $file = json_decode($json, flags: JSON_THROW_ON_ERROR);
+        } catch (JsonException $error) {
+            throw new InvalidArgumentException('The permissions file must contain valid JSON.', previous: $error);
+        }
+
+        if (! $file instanceof stdClass
+            || count(get_object_vars($file)) !== 4
+            || ! ($file->resource ?? null) instanceof stdClass
+            || ! is_int($file->revision ?? null)
+            || $file->revision < 0
+            || ! is_bool($file->enabled ?? null)
+            || ! ($file->rules ?? null) instanceof stdClass) {
+            throw new InvalidArgumentException('The permissions file requires a resource, non-negative revision, enabled flag and rules object.');
+        }
+
+        if (count(get_object_vars($file->resource)) !== 2
+            || ($file->resource->type ?? null) !== $resource->type
+            || ($file->resource->id ?? null) !== $resource->id) {
+            throw new InvalidArgumentException('The permissions file does not match the selected resource.');
+        }
+
+        $changes = array_fill_keys(array_keys($this->toolsByKey()), null);
+        foreach (get_object_vars($file->rules) as $key => $value) {
+            if (! array_key_exists($key, $changes)) {
+                throw new InvalidArgumentException("Unknown permission key: {$key}.");
+            }
+
+            if (! is_string($value) || ! isset(self::FILE_VERDICTS[$value])) {
+                throw new InvalidArgumentException("Permission {$key} must be allow, ask or deny.");
+            }
+
+            $changes[$key] = self::FILE_VERDICTS[$value];
+        }
+
+        return $this->update($scope, $resource, $file->revision, ['enabled' => $file->enabled, 'rules' => $changes]);
+    }
+
+    /** @return array<array-key, list<array{name: string, version: string}>> */
+    private function toolsByKey(): array
+    {
         $toolsByKey = [];
         foreach ($this->registry as $tool) {
             $toolsByKey[$tool->actionKey][] = ['name' => $tool->name, 'version' => $tool->version];
@@ -48,6 +111,14 @@ final readonly class PermissionTree
             }
         }
         ksort($toolsByKey, SORT_STRING);
+
+        return $toolsByKey;
+    }
+
+    private function snapshot(Scope $scope, ResourceReference $resource, RuleSettings $settings): PermissionTreeSnapshot
+    {
+        $evaluate = $this->evaluator($scope, $resource, $settings);
+        $toolsByKey = $this->toolsByKey();
 
         $children = [];
         foreach ($toolsByKey as $key => $tools) {

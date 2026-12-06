@@ -125,7 +125,7 @@ it('groups shared keys across names and versions and sees registrations added af
         ->toBe(['calendar.events.reschedule' => Verdict::ALLOW]);
 });
 
-it('matches dispatch after Ask me, Allow and Use parent and executes the allowed invocation only once', function (): void {
+it('matches dispatch after file edits for Ask me, Allow and Use parent and executes the allowed invocation only once', function (): void {
     $host = app(Host::class);
     $scope = $host->current()->scope;
     $tree = app(PermissionTree::class);
@@ -141,14 +141,20 @@ it('matches dispatch after Ask me, Allow and Use parent and executes the allowed
         return $governance->call($id, 'reschedule', '1', ['calendar' => 'pauline', 'time' => '14:30'], 'Move the visit.');
     };
 
-    $snapshot = $tree->update($scope, $pauline, 0, ['rules' => ['calendar' => Verdict::DELEGATE]]);
+    $apply = static fn (int $revision, array $rules) => $tree->applyFile($scope, $pauline, json_encode([
+        'resource' => ['type' => $pauline->type, 'id' => $pauline->id],
+        'revision' => $revision,
+        'enabled' => true,
+        'rules' => $rules,
+    ], JSON_THROW_ON_ERROR));
+    $snapshot = $apply(0, ['calendar' => 'ask']);
     $node = permissionNodes($snapshot->nodes)['calendar.events.reschedule'];
     expect($node->effectiveVerdict)->toBe(Verdict::DELEGATE)
         ->and($node->sourceKey)->toBe('calendar')
         ->and($call('ask')['status'])->toBe('pending_approval')
         ->and($host->executions)->toBe(0);
 
-    $snapshot = $tree->update($scope, $pauline, $snapshot->revision, ['rules' => ['calendar.events.reschedule' => Verdict::ALLOW]]);
+    $snapshot = $apply($snapshot->revision, ['calendar' => 'ask', 'calendar.events.reschedule' => 'allow']);
     $node = permissionNodes($snapshot->nodes)['calendar.events.reschedule'];
     expect($node->effectiveVerdict)->toBe(Verdict::ALLOW)
         ->and($node->source)->toBe(PermissionSource::EXPLICIT)
@@ -156,7 +162,7 @@ it('matches dispatch after Ask me, Allow and Use parent and executes the allowed
         ->and($call('allow'))->toBe(['status' => 'success', 'call_id' => 'allow', 'result' => null])
         ->and($host->executions)->toBe(1);
 
-    $snapshot = $tree->update($scope, $pauline, $snapshot->revision, ['rules' => ['calendar.events.reschedule' => null]]);
+    $snapshot = $apply($snapshot->revision, ['calendar' => 'ask']);
     $node = permissionNodes($snapshot->nodes)['calendar.events.reschedule'];
     expect($node->explicitSetting)->toBeNull()
         ->and($node->effectiveVerdict)->toBe(Verdict::DELEGATE)
@@ -451,4 +457,81 @@ it('loads the built in settings once per read or update regardless of the number
     expect($reads)->toBe(1);
     $tree->update($scope, $resource, 1, ['rules' => ['calendar' => Verdict::DELEGATE]]);
     expect($reads)->toBe(2);
+});
+
+it('round trips the permission file, clearing omitted registered keys and retaining legacy rules', function (): void {
+    $scope = app(Host::class)->current()->scope;
+    $resource = new ResourceReference('calendar', 'pauline', accountAlias: 'private alias');
+    $tree = app(PermissionTree::class);
+    registerPermission('numeric_calendar', '1', '0');
+    $tree->update($scope, $resource, 0, ['rules' => [
+        'calendar' => Verdict::DENY,
+        'calendar.events.reschedule' => Verdict::DENY,
+        'legacy.permission' => Verdict::ALLOW,
+    ]]);
+
+    $file = json_decode($tree->readFile($scope, $resource), flags: JSON_THROW_ON_ERROR);
+    expect($file->resource)->toEqual((object) ['type' => 'calendar', 'id' => 'pauline'])
+        ->and($file->revision)->toBe(1)
+        ->and($file->enabled)->toBeTrue()
+        ->and((array) $file->rules)->toBe(['calendar' => 'deny', 'calendar.events.reschedule' => 'deny']);
+
+    $file->rules = (object) ['calendar.events' => 'ask', 'calendar.availability' => 'allow', '0' => 'deny'];
+    $saved = $tree->applyFile($scope, $resource, json_encode($file, JSON_THROW_ON_ERROR));
+    expect($saved->revision)->toBe(2)
+        ->and(permissionNodes($saved->nodes)['calendar.events.reschedule']->explicitSetting)->toBeNull()
+        ->and(permissionNodes($saved->nodes)['calendar.events.reschedule']->effectiveVerdict)->toBe(Verdict::DELEGATE)
+        ->and(json_decode($tree->readFile($scope, $resource), true, flags: JSON_THROW_ON_ERROR)['rules'])
+        ->toEqual(['calendar.events' => 'ask', 'calendar.availability' => 'allow', '0' => 'deny']);
+
+    registerPermission('legacy', '1', 'legacy.permission');
+    expect(permissionNodes($tree->read($scope, $resource)->nodes)['legacy.permission']->explicitSetting)->toBe(Verdict::ALLOW);
+
+    $file->revision = $saved->revision;
+    $file->enabled = false;
+    $disabled = $tree->applyFile($scope, $resource, json_encode($file, JSON_THROW_ON_ERROR));
+    $availability = permissionNodes($disabled->nodes)['calendar.availability'];
+    expect($disabled->enabled)->toBeFalse()
+        ->and($availability->explicitSetting)->toBe(Verdict::ALLOW)
+        ->and($availability->effectiveVerdict)->toBe(Verdict::DENY)
+        ->and($availability->source)->toBe(PermissionSource::RESOURCE_OFF);
+});
+
+it('rejects invalid permission files without saving any of the edits', function (array $edits, string $exception, string $message): void {
+    $scope = app(Host::class)->current()->scope;
+    $resource = new ResourceReference('calendar', 'pauline');
+    $tree = app(PermissionTree::class);
+    $tree->update($scope, $resource, 0, ['rules' => ['calendar' => Verdict::DENY]]);
+    $saved = $tree->readFile($scope, $resource);
+    $file = json_encode(array_replace([
+        'resource' => ['type' => 'calendar', 'id' => 'pauline'],
+        'revision' => 1,
+        'enabled' => false,
+        'rules' => ['calendar.availability' => 'allow'],
+    ], $edits), JSON_THROW_ON_ERROR);
+
+    expect(fn () => $tree->applyFile($scope, $resource, $file))->toThrow($exception, $message)
+        ->and($tree->readFile($scope, $resource))->toBe($saved);
+})->with([
+    'stale revision' => [['revision' => 0], StaleRuleRevision::class, 'These rules changed'],
+    'unknown key' => [['rules' => ['calendar.availability' => 'allow', 'legacy.permission' => 'ask']], InvalidArgumentException::class, 'Unknown permission key'],
+    'invalid verdict' => [['rules' => ['calendar.availability' => 'allow', 'calendar.events' => 'delegate']], InvalidArgumentException::class, 'must be allow, ask or deny'],
+    'mismatched resource' => [['resource' => ['type' => 'calendar', 'id' => 'tom']], InvalidArgumentException::class, 'does not match the selected resource'],
+    'rules array' => [['rules' => []], InvalidArgumentException::class, 'rules object'],
+]);
+
+it('refuses another owner’s resource on file export and import', function (): void {
+    $host = app(Host::class);
+    $scope = $host->current()->scope;
+    $tree = app(PermissionTree::class);
+    $pauline = new ResourceReference('calendar', 'pauline');
+    $file = $tree->readFile($scope, $pauline);
+    expect(json_decode($file, flags: JSON_THROW_ON_ERROR)->rules)->toEqual(new stdClass);
+
+    $host->viewer = 'tom';
+    expect(fn () => $tree->readFile($scope, $pauline))->toThrow(RuleAccessDenied::class)
+        ->and(fn () => $tree->applyFile($scope, $pauline, $file))->toThrow(RuleAccessDenied::class);
+
+    $host->viewer = 'pauline';
+    expect($tree->readFile($scope, $pauline))->toBe($file);
 });
