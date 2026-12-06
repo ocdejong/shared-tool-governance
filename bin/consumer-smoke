@@ -224,10 +224,15 @@ install_package() {
 }
 
 expect_refusal() {
-    local message=$1 output
+    local message=$1 output normalized
     shift
     cp "$database" "$scratch/before-refusal.sqlite"
-    if output=$(artisan "$@" --force 2>&1) || [[ $output != *"$message"* ]]; then
+    if output=$(artisan "$@" --force --no-ansi 2>&1); then
+        printf 'Expected Artisan to refuse with %s\n%s\n' "$message" "$output" >&2
+        return 1
+    fi
+    normalized=$(tr -s '[:space:]' ' ' <<< "$output")
+    if [[ $normalized != *"$message"* ]]; then
         printf 'Expected Artisan to refuse with %s\n%s\n' "$message" "$output" >&2
         return 1
     fi
