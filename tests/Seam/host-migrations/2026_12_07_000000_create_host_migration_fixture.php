@@ -10,13 +10,13 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::table('governance_invocations', static function (Blueprint $table): void {
-            $table->text('reason')->nullable()->change();
+        Schema::create('host_migration_fixture', function (Blueprint $table): void {
+            $table->id();
         });
     }
 
     public function down(): void
     {
-        // Keep the legacy schema writable when pruned rows have no reason to restore.
+        Schema::drop('host_migration_fixture');
     }
 };

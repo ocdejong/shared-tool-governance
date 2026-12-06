@@ -19,11 +19,12 @@ fi
 
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 target=$(git -C "$repo" rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
-seam=$(git -C "$repo" rev-parse --verify 'b4ceea1^{commit}')
+legacy=$(git -C "$repo" rev-parse --verify '5c2a5d6^{commit}')
+partial=$(git -C "$repo" rev-parse --verify '4c51ef6^{commit}')
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
-for stage in seam target; do
+for stage in legacy partial target; do
     mkdir "$scratch/$stage"
     git -C "$repo" archive "${!stage}" | tar -x -C "$scratch/$stage"
 done
@@ -55,7 +56,9 @@ declare(strict_types=1);
 
 use Composer\InstalledVersions;
 use Illuminate\Contracts\Console\Kernel;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Ocdejong\SharedToolGovernance\GovernanceServiceProvider;
 
 require 'vendor/autoload.php';
@@ -74,7 +77,8 @@ function check(bool $condition, string $message): void
 check(config('queue.default') === 'database', 'Expected the database queue.');
 
 $mode = $_SERVER['argv'][1];
-$snapshotPath = getenv('DB_DATABASE').'.tables';
+$snapshotPath = getenv('DB_DATABASE').'.host';
+$ledger = static fn () => DB::table('migrations')->orderBy('id')->get()->map(static fn (object $row): array => (array) $row)->all();
 
 if ($mode === 'seed-host') {
     DB::table('users')->insert(['id' => 1, 'name' => 'Smoke Host', 'email' => 'host@example.test', 'password' => 'unused']);
@@ -88,8 +92,8 @@ if ($mode === 'seed-host') {
     ]);
 
     check(
-        file_put_contents($snapshotPath, json_encode(DB::getSchemaBuilder()->getTableListing(), JSON_THROW_ON_ERROR)) !== false,
-        'Could not save the host table list.',
+        file_put_contents($snapshotPath, json_encode([DB::getSchemaBuilder()->getTableListing(), $ledger()], JSON_THROW_ON_ERROR)) !== false,
+        'Could not save the host tables and ledger.',
     );
     exit(0);
 }
@@ -99,15 +103,16 @@ check(DB::table('jobs')->where('id', 1)->value('payload') === '{}', 'Host queue 
 
 $snapshot = file_get_contents($snapshotPath);
 if ($snapshot === false) {
-    throw new RuntimeException('Could not read the host table list.');
+    throw new RuntimeException('Could not read the host tables and ledger.');
 }
 
-$hostTables = json_decode($snapshot, true, flags: JSON_THROW_ON_ERROR);
+[$hostTables, $hostLedger] = json_decode($snapshot, true, flags: JSON_THROW_ON_ERROR);
 $tables = DB::getSchemaBuilder()->getTableListing();
 check(array_diff($hostTables, $tables) === [], 'A host table is missing.');
 
 if ($mode === 'rolled-back') {
     check($tables === $hostTables, 'Rollback did not restore the host table list.');
+    check($ledger() === $hostLedger, 'Rollback did not restore the host migration ledger.');
     exit(0);
 }
 
@@ -131,9 +136,24 @@ foreach ($governanceTables as $table) {
     check(DB::getSchemaBuilder()->hasTable($table), "Missing table: $table");
 }
 
-$bindings = DB::table('governance_resource_bindings');
-if ($mode === 'seed-seam') {
-    $bindings->insert([
+$governanceState = static function () use ($governanceTables): array {
+    $state = ['schema' => DB::select("select * from sqlite_master where tbl_name like 'governance_%' order by name")];
+    foreach ($governanceTables as $table) {
+        $state[$table] = DB::table($table)->orderBy('id')->get()->all();
+    }
+
+    return $state;
+};
+$legacyPath = getenv('DB_DATABASE').'.legacy';
+$foldName = '2026_12_06_000000_create_governance_tables';
+
+if ($mode === 'installed') {
+    check(array_column($ledger(), 'migration') === [...array_column($hostLedger, 'migration'), $foldName],
+        'Fresh install must add exactly the folded migration.');
+}
+
+if ($mode === 'seed-legacy') {
+    DB::table('governance_resource_bindings')->insert([
         'host_scope' => 'smoke',
         'household_id' => 'home',
         'resource_type' => 'item',
@@ -141,10 +161,55 @@ if ($mode === 'seed-seam') {
         'owner_type' => 'person',
         'owner_id' => 'existing-owner',
     ]);
+    $invocation = DB::table('governance_invocations')->insertGetId([
+        'host_scope' => 'smoke',
+        'household_id' => 'home',
+        'invocation_id' => 'existing-call',
+        'tool_name' => 'fixture',
+        'tool_version' => '1',
+        'action_key' => 'fixture.run',
+        'requester_id' => 'existing-owner',
+        'runtime_id' => 'smoke-runtime',
+        'executor_id' => 'fixture',
+        'audience' => '["existing-owner"]',
+        'fingerprint' => str_repeat('a', 64),
+        'status' => 'pending_approval',
+        'receipt_targets' => Crypt::encryptString('[{"type":"item","id":"existing-item"}]'),
+        'approval_expires_at' => '2026-12-07 10:00:00',
+    ]);
+    $delivery = (string) Str::ulid();
+    DB::table('governance_approvals')->insert([
+        'invocation_row_id' => $invocation,
+        'approval_id' => (string) Str::ulid(),
+        'owner_type' => 'person',
+        'owner_id' => 'existing-owner',
+        'approver_id' => 'existing-owner',
+        'expires_at' => '2026-12-07 10:00:00',
+        'approval_mode' => 'any',
+        'group_delivery_id' => $delivery,
+    ]);
+    DB::table('governance_outbox_messages')->insert([
+        'invocation_row_id' => $invocation,
+        'delivery_id' => $delivery,
+        'recipient_id' => 'fixture-group',
+        'is_group' => true,
+    ]);
+    $legacyLedger = $ledger();
+    check(count($legacyLedger) === count($hostLedger) + 7, 'Expected seven legacy migration names.');
+    check(file_put_contents($legacyPath, json_encode([$governanceState(), $legacyLedger], JSON_THROW_ON_ERROR)) !== false,
+        'Could not save legacy schema, data and ledger.');
 }
 
-if ($mode === 'upgraded') {
-    check($bindings->where('resource_id', 'existing-item')->value('owner_id') === 'existing-owner', 'Seam governance row changed.');
+if ($mode === 'adopted') {
+    $legacy = file_get_contents($legacyPath);
+    check($legacy !== false, 'Could not read the legacy snapshot.');
+    [$legacyState, $legacyLedger] = json_decode($legacy, true, flags: JSON_THROW_ON_ERROR);
+    $actual = $ledger();
+    $fold = array_pop($actual);
+    check($actual === $legacyLedger && ($fold['migration'] ?? null) === $foldName,
+        'Adoption must preserve all seven legacy ledger entries and add exactly the folded migration.');
+    check(json_encode($governanceState(), JSON_THROW_ON_ERROR) === json_encode($legacyState, JSON_THROW_ON_ERROR),
+        'Adoption changed the pre-existing governance schema or rows.');
 }
 PHP
 }
@@ -158,6 +223,29 @@ install_package() {
     compose require --update-no-dev --no-progress "ocdejong/shared-tool-governance:$package_version"
 }
 
+expect_refusal() {
+    local message=$1 output normalized
+    shift
+    cp "$database" "$scratch/before-refusal.sqlite"
+    if output=$(artisan "$@" --force --no-ansi 2>&1); then
+        printf 'Expected Artisan to refuse with %s\n%s\n' "$message" "$output" >&2
+        return 1
+    fi
+    normalized=$(tr -s '[:space:]' ' ' <<< "$output")
+    if [[ $normalized != *"$message"* ]]; then
+        printf 'Expected Artisan to refuse with %s\n%s\n' "$message" "$output" >&2
+        return 1
+    fi
+    cmp "$scratch/before-refusal.sqlite" "$database"
+}
+
+install_permission_tree() {
+    local example="$scratch/target/examples/permission-tree"
+    cp "$example/PermissionTreeServiceProvider.php" app/Providers/
+    cp "$example/permission-tree.php" .
+    in_consumer php permission-tree.php install
+}
+
 database="$scratch/consumer/database/database.sqlite"
 compose create-project --no-dev --no-scripts --prefer-dist --no-progress \
     laravel/laravel "$scratch/consumer" '^13.0'
@@ -167,16 +255,18 @@ touch "$database"
 artisan migrate --force
 check_database seed-host
 cp -a "$scratch/consumer" "$scratch/upgrade-consumer"
+cp -a "$scratch/consumer" "$scratch/partial-consumer"
 
 echo "Installing target $target into the existing host database"
 install_package target
 artisan migrate --force
 check_database installed "$package_version"
+artisan migrate:rollback --force
+check_database rolled-back
+artisan migrate --force
+check_database installed "$package_version"
 if "$permission_tree"; then
-    example="$scratch/target/examples/permission-tree"
-    cp "$example/PermissionTreeServiceProvider.php" app/Providers/
-    cp "$example/permission-tree.php" .
-    in_consumer php permission-tree.php install
+    install_permission_tree
     cp "$database" "$scratch/permissions.sqlite"
     (
         database="$scratch/permissions.sqlite"
@@ -217,24 +307,54 @@ if "$demo"; then
     artisan queue:work --once --queue=default --tries=1
     artisan queue:work --once --queue=default --tries=1
     in_consumer php "$example/demo.php" verify
+    expect_refusal 'Governance rollback requires all governance tables to be empty' migrate:rollback
 fi
-artisan migrate:rollback --force
-check_database rolled-back
 
 cd "$scratch/upgrade-consumer"
 database="$scratch/upgrade-consumer/database/database.sqlite"
-echo "Installing seam $seam into the upgrade database"
-install_package seam
+echo "Installing $legacy into the upgrade database"
+install_package legacy
 artisan migrate --force
-check_database seed-seam "$package_version"
+cp "$database" "$scratch/empty-legacy.sqlite"
+cp "$database.host" "$scratch/empty-legacy.sqlite.host"
+check_database seed-legacy "$package_version"
 
-echo "Upgrading the seam consumer to target $target"
+echo "Upgrading $legacy to $target"
 install_package target
 artisan migrate --force
-check_database upgraded "$package_version"
+check_database adopted "$package_version"
+(
+    database="$scratch/empty-legacy.sqlite"
+    artisan migrate --force
+    artisan migrate:rollback --force
+    check_database rolled-back
+    artisan migrate --force
+    check_database installed "$package_version"
+    artisan migrate:rollback --force
+    check_database rolled-back
+)
+
+install_package legacy
+cp "$database" "$scratch/before-reinstall.sqlite"
+output=$(artisan migrate --force)
+[[ $output == *'Nothing to migrate'* ]] || { printf '%s\n' "$output" >&2; exit 1; }
+cmp "$scratch/before-reinstall.sqlite" "$database"
+
+install_package target
+check_database adopted "$package_version"
+install_permission_tree
+in_consumer php permission-tree.php
+
+cd "$scratch/partial-consumer"
+database="$scratch/partial-consumer/database/database.sqlite"
+install_package partial
+artisan migrate --force
+install_package target
+expect_refusal 'install 5c2a5d6, migrate, then upgrade' migrate
+
 
 in_consumer php --version | sed -n '1p'
 compose --version
 artisan --version
 in_consumer php -r 'echo "SQLite ", (new PDO("sqlite::memory:"))->query("select sqlite_version()")->fetchColumn(), PHP_EOL;'
-echo 'Consumer smoke passed: target install, rollback, and seam upgrade.'
+echo 'Consumer smoke passed: fresh install, empty rollback, adoption, code rollback, and partial refusal.'

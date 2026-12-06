@@ -78,7 +78,7 @@ it('boots with package defaults and caches an env-backed published override', fu
 it('applies configured lifetimes at issuance and retention when pruning', function (int|string $grantMinutes, int|string $approvalMinutes, int|string $retentionDays): void {
     expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     $this->beforeApplicationDestroyed(function (): void {
-        expect(Artisan::call('migrate:rollback'))->toBe(0, Artisan::output());
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
     Queue::fake();
 
@@ -153,7 +153,7 @@ it('applies configured lifetimes at issuance and retention when pruning', functi
 it('rejects invalid durations before issuing work or pruning private inputs', function (mixed $invalid): void {
     expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     $this->beforeApplicationDestroyed(function (): void {
-        expect(Artisan::call('migrate:rollback'))->toBe(0, Artisan::output());
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
     Queue::fake();
 
@@ -194,16 +194,10 @@ it('rejects invalid durations before issuing work or pruning private inputs', fu
     'boolean' => [true],
 ]);
 
-it('expires a pending invocation seeded before the deadline migration on its original schedule', function (): void {
-    $directory = dirname(__DIR__, 2).'/database/migrations';
-    expect(Artisan::call('migrate', ['--realpath' => true, '--path' => [
-        $directory.'/2026_11_24_000000_create_governance_tables.php',
-        $directory.'/2026_11_24_000001_add_receipt_targets_to_governance_invocations.php',
-        $directory.'/2026_11_24_000002_allow_encrypted_invocation_reasons.php',
-        $directory.'/2026_11_24_000003_move_invocation_reason_into_frozen_inputs.php',
-    ]]))->toBe(0, Artisan::output());
-    $this->beforeApplicationDestroyed(function (): void {
-        expect(Artisan::call('migrate:reset'))->toBe(0, Artisan::output());
+it('expires a legacy pending invocation with no stored deadline on its original schedule', function (): void {
+    expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
+    $this->beforeApplicationDestroyed(static function (): void {
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
 
     Queue::fake();
@@ -221,12 +215,11 @@ it('expires a pending invocation seeded before the deadline migration on its ori
         'audience' => ['requester'],
         'fingerprint' => str_repeat('a', 64),
         'status' => 'pending_approval',
+        'approval_expires_at' => null,
         'created_at' => $now,
         'updated_at' => $now,
     ]);
 
-    expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
-    expect(DB::table('governance_invocations')->where('id', $row->getKey())->value('approval_expires_at'))->toBeNull();
     config(['shared-tool-governance.approval_lifetime_minutes' => 3]);
     $host = new ApprovalHost;
     $host->bind();

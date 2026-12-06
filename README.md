@@ -13,12 +13,14 @@ After publication, run the Composer command from the root of a fresh Laravel 13 
 composer require ocdejong/shared-tool-governance
 ```
 
-Laravel discovers the package provider automatically. Run the migrations to create the `governance_*` tables.
+Laravel discovers the package provider automatically. Run the migration to create the `governance_*` tables.
 
 ```sh
 php artisan migrate
 ```
 <!-- /appointment-install -->
+
+If you installed an earlier revision, see [upgrading and rolling back](docs/retention.md#upgrading-a-live-installation).
 
 ## Run the appointment example
 
@@ -91,11 +93,11 @@ Use whole numbers from 1 to 2,147,483,647 for these values. Published config can
 
 From a Git checkout, run `bin/dist-install HEAD` to build a versioned Composer ZIP, install it into a fresh Laravel app and run the README sequence from the installed package. The script prints the tested ZIP's SHA-256 and path. To test GitHub's ZIP for a pushed commit, run `bin/dist-install --github <full-sha>`.
 
-From a Git checkout of this repository, run `bin/consumer-smoke` to test `HEAD`, or pass a commit with `bin/consumer-smoke <commit>`. You need Bash, Git, Composer, PHP with PDO SQLite and Composer access to Laravel's dependencies. The checkout must contain the seam commit `b4ceea1`.
+From a Git checkout of this repository, run `bin/consumer-smoke` to test `HEAD`, or pass a commit with `bin/consumer-smoke <commit>`. You need Bash, Git, Composer, PHP with PDO SQLite and Composer access to Laravel's dependencies. The checkout must contain commits `5c2a5d6` and `4c51ef6`.
 
-The script creates a temporary Laravel 13 app with SQLite and the database queue. Composer installs the archived package revisions through a path repository. The script checks provider discovery, migration and rollback over seeded host data, and the upgrade from `b4ceea1` with existing governance data. It prints the runtime versions on success and removes the temporary app and databases on exit.
+The script creates a temporary Laravel 13 app with SQLite and the database queue. Composer installs the archived package revisions through a path repository. It checks provider discovery, an empty schema rollback, adoption of an existing `5c2a5d6` database, and refusal to upgrade a partial `4c51ef6` database. It prints the runtime versions on success and removes the temporary app and databases on exit.
 
-Run `bin/consumer-smoke --demo HEAD` to also run the two-owner example in that clean app. It discovers permissions for two calendars, delivers one private approval card, then starts a fresh queue worker to execute the approved call once and verify both owners' receipts. The example uses synthetic calendars and a local inbox and blocks outbound HTTP.
+Run `bin/consumer-smoke --demo HEAD` to also run the two-owner example in that clean app. It discovers permissions for two calendars, delivers one private approval card, then starts a fresh queue worker to execute the approved call once and verify both owners' receipts. The example uses synthetic calendars and a local inbox and blocks outbound HTTP. The script verifies that the populated demo database refuses a schema rollback.
 
 ## License
 

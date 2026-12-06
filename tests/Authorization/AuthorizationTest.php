@@ -22,7 +22,7 @@ use Ocdejong\SharedToolGovernance\Tests\Authorization\Fixture;
 beforeEach(function (): void {
     expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     $this->beforeApplicationDestroyed(function (): void {
-        expect(Artisan::call('migrate:rollback'))->toBe(0, Artisan::output());
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
 });
 
