@@ -7,6 +7,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Ocdejong\SharedToolGovernance\Contracts\ResourceAuthority;
 use Ocdejong\SharedToolGovernance\Contracts\RuleEvaluator;
 use Ocdejong\SharedToolGovernance\Data\OwnerReference;
 use Ocdejong\SharedToolGovernance\Data\OwnerType;
@@ -141,12 +142,13 @@ it('matches dispatch after file edits for Ask me, Allow and Use parent and execu
         return $governance->call($id, 'reschedule', '1', ['calendar' => 'pauline', 'time' => '14:30'], 'Move the visit.');
     };
 
-    $apply = static fn (int $revision, array $rules) => $tree->applyFile($scope, $pauline, json_encode([
-        'resource' => ['type' => $pauline->type, 'id' => $pauline->id],
-        'revision' => $revision,
-        'enabled' => true,
-        'rules' => $rules,
-    ], JSON_THROW_ON_ERROR));
+    $apply = static function (int $revision, array $rules) use ($tree, $scope, $pauline) {
+        $file = json_decode($tree->readFile($scope, $pauline), flags: JSON_THROW_ON_ERROR);
+        $file->revision = $revision;
+        $file->rules = (object) $rules;
+
+        return $tree->applyFile($scope, $pauline, json_encode($file, JSON_THROW_ON_ERROR));
+    };
     $snapshot = $apply(0, ['calendar' => 'ask']);
     $node = permissionNodes($snapshot->nodes)['calendar.events.reschedule'];
     expect($node->effectiveVerdict)->toBe(Verdict::DELEGATE)
@@ -472,6 +474,8 @@ it('round trips the permission file, clearing omitted registered keys and retain
 
     $file = json_decode($tree->readFile($scope, $resource), flags: JSON_THROW_ON_ERROR);
     expect($file->resource)->toEqual((object) ['type' => 'calendar', 'id' => 'pauline'])
+        ->and($file->scope)->toEqual((object) ['host' => 'permission-tree-example', 'workspace' => 'home'])
+        ->and($file->owner)->toEqual((object) ['type' => 'person', 'id' => 'pauline'])
         ->and($file->revision)->toBe(1)
         ->and($file->enabled)->toBeTrue()
         ->and((array) $file->rules)->toBe(['calendar' => 'deny', 'calendar.events.reschedule' => 'deny']);
@@ -503,9 +507,7 @@ it('rejects invalid permission files without saving any of the edits', function 
     $tree = app(PermissionTree::class);
     $tree->update($scope, $resource, 0, ['rules' => ['calendar' => Verdict::DENY]]);
     $saved = $tree->readFile($scope, $resource);
-    $file = json_encode(array_replace([
-        'resource' => ['type' => 'calendar', 'id' => 'pauline'],
-        'revision' => 1,
+    $file = json_encode(array_replace((array) json_decode($saved, flags: JSON_THROW_ON_ERROR), [
         'enabled' => false,
         'rules' => ['calendar.availability' => 'allow'],
     ], $edits), JSON_THROW_ON_ERROR);
@@ -517,8 +519,89 @@ it('rejects invalid permission files without saving any of the edits', function 
     'unknown key' => [['rules' => ['calendar.availability' => 'allow', 'legacy.permission' => 'ask']], InvalidArgumentException::class, 'Unknown permission key'],
     'invalid verdict' => [['rules' => ['calendar.availability' => 'allow', 'calendar.events' => 'delegate']], InvalidArgumentException::class, 'must be allow, ask or deny'],
     'mismatched resource' => [['resource' => ['type' => 'calendar', 'id' => 'tom']], InvalidArgumentException::class, 'does not match the selected resource'],
+    'mismatched resource type' => [['resource' => ['type' => 'sender', 'id' => 'pauline']], InvalidArgumentException::class, 'does not match the selected resource'],
+    'mismatched owner type' => [['owner' => ['type' => 'household', 'id' => 'pauline']], InvalidArgumentException::class, 'does not match the verified owner'],
     'rules array' => [['rules' => []], InvalidArgumentException::class, 'rules object'],
 ]);
+
+it('applies a household sender file for its verified household owner', function (): void {
+    $host = app(Host::class);
+    $host->registerSender(app(ToolRegistry::class));
+    $scope = $host->current()->scope;
+    $resource = new ResourceReference('sender', 'household');
+    $tree = app(PermissionTree::class);
+    $file = json_decode($tree->readFile($scope, $resource), flags: JSON_THROW_ON_ERROR);
+    expect($file->owner)->toEqual((object) ['type' => 'household', 'id' => 'home']);
+
+    $file->rules = (object) ['email.send' => 'ask'];
+    $snapshot = $tree->applyFile($scope, $resource, json_encode($file, JSON_THROW_ON_ERROR));
+    expect($snapshot->revision)->toBe(1)
+        ->and(permissionNodes($snapshot->nodes)['email.send']->effectiveVerdict)->toBe(Verdict::DELEGATE);
+});
+
+it('refuses permission files bound to a different workspace, host or owner', function (
+    string $type, string $id, string $action, string $targetHost, string $targetWorkspace, string $targetOwner, string $message,
+): void {
+    $host = app(Host::class);
+    $host->registerSender(app(ToolRegistry::class));
+    $tree = app(PermissionTree::class);
+    $resource = new ResourceReference($type, $id);
+    $file = json_decode($tree->readFile($host->current()->scope, $resource), flags: JSON_THROW_ON_ERROR);
+    $file->rules = (object) [$action => 'allow'];
+
+    $host->hostScope = $targetHost;
+    $host->workspace = $targetWorkspace;
+    $host->viewer = $targetOwner;
+    $host->calendarOwners['pauline'] = $targetOwner;
+    $scope = $host->current()->scope;
+    $saved = $tree->readFile($scope, $resource);
+
+    expect(fn () => $tree->applyFile($scope, $resource, json_encode($file, JSON_THROW_ON_ERROR)))->toThrow(InvalidArgumentException::class, $message)
+        ->and($tree->readFile($scope, $resource))->toBe($saved);
+})->with([
+    'same sender and approver in another household' => ['sender', 'household', 'email.send', 'permission-tree-example', 'other-home', 'pauline', 'selected scope'],
+    'same person and calendar in another workspace' => ['calendar', 'pauline', 'calendar.availability', 'permission-tree-example', 'other-home', 'pauline', 'selected scope'],
+    'same workspace in another host scope' => ['calendar', 'pauline', 'calendar.availability', 'other-host', 'home', 'pauline', 'selected scope'],
+    'same resource with a different owner' => ['calendar', 'pauline', 'calendar.availability', 'permission-tree-example', 'home', 'tom', 'verified owner'],
+]);
+
+it('refuses permission files without a binding field', function (string $field): void {
+    $scope = app(Host::class)->current()->scope;
+    $resource = new ResourceReference('calendar', 'pauline');
+    $tree = app(PermissionTree::class);
+    $saved = $tree->readFile($scope, $resource);
+    $file = json_decode($saved, flags: JSON_THROW_ON_ERROR);
+    unset($file->{$field});
+    $file->rules = (object) ['calendar.availability' => 'allow'];
+
+    expect(fn () => $tree->applyFile($scope, $resource, json_encode($file, JSON_THROW_ON_ERROR)))->toThrow(InvalidArgumentException::class, 'requires scope, owner')
+        ->and($tree->readFile($scope, $resource))->toBe($saved);
+})->with(['scope', 'owner']);
+
+it('refuses to save a permission file when the verified owner changes during import', function (): void {
+    $host = app(Host::class);
+    $host->registerSender(app(ToolRegistry::class));
+    $scope = $host->current()->scope;
+    $resource = new ResourceReference('sender', 'household');
+    $saved = app(PermissionTree::class)->readFile($scope, $resource);
+    $file = json_decode($saved, flags: JSON_THROW_ON_ERROR);
+    $file->rules = (object) ['email.send' => 'allow'];
+
+    $authority = $this->mock(ResourceAuthority::class);
+    $authority->shouldReceive('isMember')->andReturn(true);
+    $authority->shouldReceive('canManageRules')->andReturn(true);
+    $authority->shouldReceive('ownerOf')->andReturn(
+        new OwnerReference(OwnerType::WORKSPACE, 'home'),
+        new OwnerReference(OwnerType::PERSON, 'pauline'),
+    );
+    $tree = app(PermissionTree::class);
+
+    expect(fn () => $tree->applyFile($scope, $resource, json_encode($file, JSON_THROW_ON_ERROR)))
+        ->toThrow(RuleAccessDenied::class, 'owner changed');
+
+    app()->instance(ResourceAuthority::class, $host);
+    expect(app(PermissionTree::class)->readFile($scope, $resource))->toBe($saved);
+});
 
 it('refuses another owner’s resource on file export and import', function (): void {
     $host = app(Host::class);

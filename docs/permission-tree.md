@@ -105,10 +105,12 @@ In an HTTP host, validate input and convert verdict strings to `Verdict` values 
 
 ## Edit a permissions file
 
-`PermissionTree::readFile($scope, $resource)` returns editable JSON for the selected resource. It exports the saved revision, enabled flag and explicit settings for keys in the current tree.
+`PermissionTree::readFile($scope, $resource)` returns editable JSON for the selected resource. It exports the trusted scope and verified owner alongside the saved revision, enabled flag and explicit settings for keys in the current tree.
 
 ```json
 {
+  "scope": {"host": "permission-tree-example", "workspace": "home"},
+  "owner": {"type": "person", "id": "pauline"},
   "resource": {"type": "calendar", "id": "pauline"},
   "revision": 0,
   "enabled": true,
@@ -120,11 +122,24 @@ In an HTTP host, validate input and convert verdict strings to `Verdict` values 
 }
 ```
 
-Pass the edited JSON to `PermissionTree::applyFile($scope, $resource, $json)`. Derive the scope and selected resource from trusted host state. The file's resource type and ID must match that selection. Exports and imports require the same resource management authorization as tree reads and updates.
+A file for the household sender in the same workspace uses the household as its owner.
+
+```json
+{
+  "scope": {"host": "permission-tree-example", "workspace": "home"},
+  "owner": {"type": "household", "id": "home"},
+  "resource": {"type": "sender", "id": "household"},
+  "revision": 0,
+  "enabled": true,
+  "rules": {"email.send": "ask"}
+}
+```
+
+Pass the edited JSON to `PermissionTree::applyFile($scope, $resource, $json)`. Derive the scope and selected resource from trusted host state. The file's host, workspace, owner type and ID, and resource type and ID must match the verified binding. Exports and imports require the same resource management authorization as tree reads and updates.
 
 The file replaces explicit settings for keys in the current tree. Omit a key to use its parent, or use an empty object to clear all editable overrides. Stored keys outside the tree survive. File values are `allow`, `ask` and `deny`. The built-in evaluator treats `ask` as `DELEGATE`. A successful import returns the updated tree snapshot and advances the same revision used by `update()`. Reload the file before editing again.
 
-Malformed files, unknown keys, invalid verdicts and resource mismatches raise `InvalidArgumentException`. Stale revisions raise `StaleRuleRevision` and unauthorized resources raise `RuleAccessDenied`. A rejected import leaves the saved settings and revision intact.
+Malformed files, unknown keys, invalid verdicts and binding mismatches raise `InvalidArgumentException`. Stale revisions raise `StaleRuleRevision`. Unauthorized resources and ownership changes during import raise `RuleAccessDenied`. A rejected import leaves the saved settings and revision intact.
 
 ## Dispatch the registered tool
 

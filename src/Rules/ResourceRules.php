@@ -47,13 +47,25 @@ final readonly class ResourceRules implements RuleEvaluator
 
     public function getRules(Scope $scope, ResourceReference $resource): RuleSettings
     {
+        [, $settings] = $this->managedSettings($scope, $resource);
+
+        return $settings;
+    }
+
+    /**
+     * @internal
+     *
+     * @return array{OwnerReference, RuleSettings}
+     */
+    public function managedSettings(Scope $scope, ResourceReference $resource): array
+    {
         $owner = $this->managedOwner($scope, $resource);
         $binding = $this->bindingQuery($scope, $resource)->first();
         if ($binding !== null && ! $this->belongsTo($binding, $owner)) {
             throw new RuleAccessDenied('The stored rules belong to a different owner.');
         }
 
-        return $this->settings($binding);
+        return [$owner, $this->settings($binding)];
     }
 
     public function managedOwner(Scope $scope, ResourceReference $resource): OwnerReference
@@ -64,9 +76,12 @@ final readonly class ResourceRules implements RuleEvaluator
     }
 
     /** @param array{enabled?: bool, rules?: array<array-key, Verdict|null>} $changes */
-    public function setRules(Scope $scope, ResourceReference $resource, int $expectedRevision, array $changes): RuleSettings
+    public function setRules(Scope $scope, ResourceReference $resource, int $expectedRevision, array $changes, ?OwnerReference $expectedOwner = null): RuleSettings
     {
         [$requester, $owner] = $this->manager($scope, $resource);
+        if ($expectedOwner !== null && ($expectedOwner->type !== $owner->type || $expectedOwner->id !== $owner->id)) {
+            throw new RuleAccessDenied('The verified resource owner changed after the file was validated.');
+        }
 
         return (new GovernanceResourceBinding)->getConnection()->transaction(function () use ($scope, $resource, $expectedRevision, $changes, $requester, $owner): RuleSettings {
             $now = now();

@@ -29,7 +29,12 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
 {
     public string $viewer = 'pauline';
 
+    public string $hostScope = 'permission-tree-example';
+
     public string $workspace = 'home';
+
+    /** @var array<string, string> */
+    public array $calendarOwners = ['pauline' => 'pauline', 'tom' => 'tom'];
 
     public int $executions = 0;
 
@@ -100,7 +105,7 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
 
     public function current(): InvocationContext
     {
-        return new InvocationContext(new Scope('permission-tree-example', $this->workspace), $this->viewer, 'settings-demo', [$this->viewer]);
+        return new InvocationContext(new Scope($this->hostScope, $this->workspace), $this->viewer, 'settings-demo', [$this->viewer]);
     }
 
     public function forInvocation(Scope $scope, string $invocationId): ?InvocationContext
@@ -122,8 +127,10 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
             return new OwnerReference(OwnerType::WORKSPACE, $scope->workspaceId);
         }
 
-        return $resource->type === 'calendar' && $this->isMember($scope, $resource->id)
-            ? new OwnerReference(OwnerType::PERSON, $resource->id) : null;
+        $owner = $this->calendarOwners[$resource->id] ?? null;
+
+        return $resource->type === 'calendar' && $owner !== null && $this->isMember($scope, $owner)
+            ? new OwnerReference(OwnerType::PERSON, $owner) : null;
     }
 
     public function canManageRules(Scope $scope, string $personId, ResourceReference $resource, OwnerReference $owner): bool

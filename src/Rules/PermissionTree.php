@@ -8,6 +8,7 @@ use Closure;
 use InvalidArgumentException;
 use JsonException;
 use Ocdejong\SharedToolGovernance\Contracts\RuleEvaluator;
+use Ocdejong\SharedToolGovernance\Data\OwnerReference;
 use Ocdejong\SharedToolGovernance\Data\ResourceReference;
 use Ocdejong\SharedToolGovernance\Data\RuleEvaluation;
 use Ocdejong\SharedToolGovernance\Data\Scope;
@@ -38,20 +39,26 @@ final readonly class PermissionTree
     /** @param array{enabled?: bool, rules?: array<array-key, Verdict|null>} $changes */
     public function update(Scope $scope, ResourceReference $resource, int $expectedRevision, array $changes): PermissionTreeSnapshot
     {
+        return $this->save($scope, $resource, $expectedRevision, $changes);
+    }
+
+    /** @param array{enabled?: bool, rules?: array<array-key, Verdict|null>} $changes */
+    private function save(Scope $scope, ResourceReference $resource, int $expectedRevision, array $changes, ?OwnerReference $expectedOwner = null): PermissionTreeSnapshot
+    {
         return (new GovernanceResourceBinding)->getConnection()->transaction(
-            fn (): PermissionTreeSnapshot => $this->snapshot($scope, $resource, $this->rules->setRules($scope, $resource, $expectedRevision, $changes)),
+            fn (): PermissionTreeSnapshot => $this->snapshot($scope, $resource, $this->rules->setRules($scope, $resource, $expectedRevision, $changes, $expectedOwner)),
             3,
         );
     }
 
     public function readFile(Scope $scope, ResourceReference $resource): string
     {
-        $settings = $this->rules->getRules($scope, $resource);
+        [$owner, $settings] = $this->rules->managedSettings($scope, $resource);
         $rules = array_intersect_key($settings->rules, $this->toolsByKey());
         ksort($rules, SORT_STRING);
 
         return json_encode([
-            'resource' => ['type' => $resource->type, 'id' => $resource->id],
+            ...$this->fileBinding($scope, $resource, $owner),
             'revision' => $settings->revision,
             'enabled' => $settings->enabled,
             'rules' => (object) array_map(static fn (Verdict $verdict) => array_search($verdict, self::FILE_VERDICTS, true), $rules),
@@ -67,20 +74,22 @@ final readonly class PermissionTree
         }
 
         if (! $file instanceof stdClass
-            || count(get_object_vars($file)) !== 4
+            || count(get_object_vars($file)) !== 6
+            || ! ($file->scope ?? null) instanceof stdClass
+            || ! ($file->owner ?? null) instanceof stdClass
             || ! ($file->resource ?? null) instanceof stdClass
             || ! is_int($file->revision ?? null)
             || $file->revision < 0
             || ! is_bool($file->enabled ?? null)
             || ! ($file->rules ?? null) instanceof stdClass) {
-            throw new InvalidArgumentException('The permissions file requires a resource, non-negative revision, enabled flag and rules object.');
+            throw new InvalidArgumentException('The permissions file requires scope, owner, resource, a non-negative revision, an enabled flag and a rules object.');
         }
 
-        if (count(get_object_vars($file->resource)) !== 2
-            || ($file->resource->type ?? null) !== $resource->type
-            || ($file->resource->id ?? null) !== $resource->id) {
-            throw new InvalidArgumentException('The permissions file does not match the selected resource.');
-        }
+        $owner = $this->rules->managedOwner($scope, $resource);
+        $binding = $this->fileBinding($scope, $resource, $owner);
+        $this->assertFileBinding($file->scope, $binding['scope'], 'selected scope');
+        $this->assertFileBinding($file->owner, $binding['owner'], 'verified owner');
+        $this->assertFileBinding($file->resource, $binding['resource'], 'selected resource');
 
         $changes = array_fill_keys(array_keys($this->toolsByKey()), null);
         foreach (get_object_vars($file->rules) as $key => $value) {
@@ -95,7 +104,26 @@ final readonly class PermissionTree
             $changes[$key] = self::FILE_VERDICTS[$value];
         }
 
-        return $this->update($scope, $resource, $file->revision, ['enabled' => $file->enabled, 'rules' => $changes]);
+        return $this->save($scope, $resource, $file->revision, ['enabled' => $file->enabled, 'rules' => $changes], $owner);
+    }
+
+    /** @return array{scope: array{host: string, workspace: string}, owner: array{type: string, id: string}, resource: array{type: string, id: string}} */
+    private function fileBinding(Scope $scope, ResourceReference $resource, OwnerReference $owner): array
+    {
+        return [
+            'scope' => ['host' => $scope->hostScope, 'workspace' => $scope->workspaceId],
+            'owner' => ['type' => $owner->type->value, 'id' => $owner->id],
+            'resource' => ['type' => $resource->type, 'id' => $resource->id],
+        ];
+    }
+
+    /** @param array<string, string> $expected */
+    private function assertFileBinding(stdClass $binding, array $expected, string $label): void
+    {
+        $fields = get_object_vars($binding);
+        if (count($fields) !== count($expected) || array_replace($expected, $fields) !== $expected) {
+            throw new InvalidArgumentException("The permissions file does not match the {$label}.");
+        }
     }
 
     /** @return array<array-key, list<array{name: string, version: string}>> */
