@@ -4,7 +4,7 @@ Govern an agent's request to move a customer's appointment. Register the resched
 
 ## Install in a Laravel 13 app
 
-The package targets PHP 8.3+ and Laravel 13. The repository tests SQLite and PostgreSQL. The Composer package is awaiting its first public release.
+The package targets PHP 8.3+ and Laravel 13.34 or later in the 13.x series. The repository tests SQLite and PostgreSQL. The Composer package is awaiting its first public release.
 
 After publication, run the Composer command from the root of a fresh Laravel 13 app.
 

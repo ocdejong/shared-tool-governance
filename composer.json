@@ -10,7 +10,7 @@
         "illuminate/contracts": "^13.0",
         "illuminate/database": "^13.0",
         "illuminate/encryption": "^13.0",
-        "illuminate/queue": "^13.0",
+        "illuminate/queue": "^13.34",
         "illuminate/support": "^13.0"
     },
     "require-dev": {

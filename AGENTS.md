@@ -1,6 +1,6 @@
 # Shared Tool Governance
 
-The package supports PHP 8.3+ and Laravel 13. Develop with PHP 8.4+ for Pest 5 and enable PDO SQLite. Enable PDO PostgreSQL for database-specific checks and `pcntl` for the PostgreSQL concurrency test.
+The package supports PHP 8.3+ and Laravel 13.34 or later in the 13.x series. Develop with PHP 8.4+ for Pest 5 and enable PDO SQLite. Enable PDO PostgreSQL for database-specific checks and `pcntl` for the PostgreSQL concurrency test.
 
 Run these from the package worktree.
 
