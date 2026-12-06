@@ -35,11 +35,11 @@ function calendarTarget(string $person, bool $resolved = true): DiscoveryTarget
     );
 }
 
-function discoveryTool(string $action): ToolDefinition
+function discoveryTool(string $action, ?string $name = null, string $version = '1'): ToolDefinition
 {
     return new ToolDefinition(
-        name: $action,
-        version: '1',
+        name: $name ?? $action,
+        version: $version,
         actionKey: $action,
         inputSchema: [],
         normalizeArguments: static fn () => throw new LogicException('Discovery must not normalize an invocation.'),
@@ -72,15 +72,27 @@ it('shows availability with both verdicts in MATCH and includes visible denials 
     $host->requester = 'tom';
     $this->mock(ToolExecutor::class)->shouldNotReceive('execute');
     $query = new ToolDiscovery($host, $host, $rules, [
-        discoveryTool('calendar.availability'),
-        discoveryTool('calendar.details'),
+        discoveryTool('calendar.availability', 'free_slots', '2'),
+        discoveryTool('calendar.availability', 'common_availability'),
+        discoveryTool('calendar.availability', 'free_slots'),
+        discoveryTool('calendar.details', 'event_details'),
         discoveryTool('calendar-import.events'),
     ], static fn () => DiscoveryAccess::VISIBLE);
 
     $match = $query->discover($scope, [$tom, $pauline], DiscoveryMode::MATCH, 'calendar');
     $all = $query->discover($scope, [$tom, $pauline, $lee], namespace: 'calendar');
 
-    expect(array_keys($match->actions))->toBe(['calendar.availability'])
+    $availabilityTools = [
+        ['name' => 'common_availability', 'version' => '1'],
+        ['name' => 'free_slots', 'version' => '1'],
+        ['name' => 'free_slots', 'version' => '2'],
+    ];
+    expect($match->toolsByAction)->toBe(['calendar.availability' => $availabilityTools])
+        ->and($all->toolsByAction)->toBe([
+            'calendar.availability' => $availabilityTools,
+            'calendar.details' => [['name' => 'event_details', 'version' => '1']],
+        ])
+        ->and(array_keys($match->actions))->toBe(['calendar.availability'])
         ->and(array_column($match->actions['calendar.availability'], 'verdict'))->toBe([Verdict::ALLOW, Verdict::DELEGATE])
         ->and(array_column($match->actions['calendar.availability'], 'owner'))->toEqual([$tom->owner, $pauline->owner])
         ->and(array_keys($all->actions))->toBe(['calendar.availability', 'calendar.details'])
@@ -102,7 +114,12 @@ it('omits hidden permissions and reports unresolved accounts or arguments', func
         discoveryTool('calendar.availability'),
         discoveryTool('calendar.details'),
         discoveryTool('calendar.events'),
+        discoveryTool('calendar.hidden'),
     ], static function (InvocationContext $context, string $action, DiscoveryTarget $target): DiscoveryAccess {
+        if ($action === 'calendar.hidden') {
+            return DiscoveryAccess::HIDDEN;
+        }
+
         if ($target->owner->id === 'pauline' && $action === 'calendar.details' && in_array('tom', $context->audience, true)) {
             return DiscoveryAccess::HIDDEN;
         }
@@ -114,7 +131,10 @@ it('omits hidden permissions and reports unresolved accounts or arguments', func
     $all = $query->discover($scope, $targets);
     $match = $query->discover($scope, $targets, DiscoveryMode::MATCH);
 
-    expect(array_column($all->actions['calendar.availability'], 'verdict'))->toBe([Verdict::ALLOW, null])
+    expect($all->toolsByAction['calendar.events'])->toBe([['name' => 'calendar.events', 'version' => '1']])
+        ->and(array_keys($all->toolsByAction))->toBe(['calendar.availability', 'calendar.details', 'calendar.events'])
+        ->and($match->toolsByAction)->toBe([])
+        ->and(array_column($all->actions['calendar.availability'], 'verdict'))->toBe([Verdict::ALLOW, null])
         ->and(array_column($all->actions['calendar.details'], 'verdict'))->toBe([Verdict::ALLOW])
         ->and(array_column($all->actions['calendar.events'], 'verdict'))->toBe([null, null])
         ->and($match->actions)->toBe([])
