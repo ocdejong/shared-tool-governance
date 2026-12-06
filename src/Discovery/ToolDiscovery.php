@@ -41,15 +41,15 @@ final readonly class ToolDiscovery
             : iterator_to_array($registeredTools, preserve_keys: false);
     }
 
-    /** @return list<string> */
-    private function actionKeys(): array
+    /** @return array<array-key, list<array{name: string, version: string}>> */
+    private function toolsByAction(): array
     {
-        $keys = [];
+        $tools = [];
         foreach ($this->registeredTools as $tool) {
-            $keys[] = $tool->actionKey;
+            $tools[$tool->actionKey][] = ['name' => $tool->name, 'version' => $tool->version];
         }
 
-        return array_values(array_unique($keys));
+        return $tools;
     }
 
     /** @param list<DiscoveryTarget> $owners */
@@ -66,7 +66,9 @@ final readonly class ToolDiscovery
 
         $actions = [];
         $unresolved = [];
-        foreach ($this->actionKeys() as $action) {
+        $toolsByAction = [];
+        foreach ($this->toolsByAction() as $key => $tools) {
+            $action = (string) $key;
             if ($namespace !== null && $action !== $namespace && ! str_starts_with($action, $namespace.'.')) {
                 continue;
             }
@@ -90,9 +92,11 @@ final readonly class ToolDiscovery
             }
 
             $actions[$action] = $permissions;
+            usort($tools, static fn (array $left, array $right): int => [$left['name'], $left['version']] <=> [$right['name'], $right['version']]);
+            $toolsByAction[$action] = $tools;
         }
 
-        return new DiscoveryResult($actions, $unresolved);
+        return new DiscoveryResult($actions, $unresolved, $toolsByAction);
     }
 
     private function verifyTarget(Scope $scope, DiscoveryTarget $target): void

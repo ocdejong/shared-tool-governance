@@ -29,7 +29,12 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
 {
     public string $viewer = 'pauline';
 
+    public string $hostScope = 'permission-tree-example';
+
     public string $workspace = 'home';
+
+    /** @var array<string, string> */
+    public array $calendarOwners = ['pauline' => 'pauline', 'tom' => 'tom'];
 
     public int $executions = 0;
 
@@ -81,9 +86,26 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
         }
     }
 
+    public function registerSender(ToolRegistry $tools): void
+    {
+        $tools->register(new ToolDefinition(
+            name: 'send',
+            version: '1',
+            actionKey: 'email.send',
+            inputSchema: ['type' => 'object', 'additionalProperties' => false],
+            normalizeArguments: static fn (array $arguments): array => $arguments === []
+                ? [] : throw new InvalidArgumentException('The sender uses a fixed fixture message.'),
+            resolveTargets: static fn () => [new ResourceReference('sender', 'household')],
+            executorId: self::class,
+            effect: 'Record a simulated send from the household sender',
+            resultSchema: ['type' => 'object'],
+            approvalPreview: static fn (Invocation $call) => new ApprovalPreview($call->reason, 'Send a fixture message'),
+        ));
+    }
+
     public function current(): InvocationContext
     {
-        return new InvocationContext(new Scope('permission-tree-example', $this->workspace), $this->viewer, 'settings-demo', [$this->viewer]);
+        return new InvocationContext(new Scope($this->hostScope, $this->workspace), $this->viewer, 'settings-demo', [$this->viewer]);
     }
 
     public function forInvocation(Scope $scope, string $invocationId): ?InvocationContext
@@ -101,32 +123,46 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
 
     public function ownerOf(Scope $scope, ResourceReference $resource): ?OwnerReference
     {
-        return $resource->type === 'calendar' && $this->isMember($scope, $resource->id)
-            ? new OwnerReference(OwnerType::PERSON, $resource->id) : null;
+        if ($scope->equals($this->current()->scope) && $resource->type === 'sender' && $resource->id === 'household') {
+            return new OwnerReference(OwnerType::WORKSPACE, $scope->workspaceId);
+        }
+
+        $owner = $this->calendarOwners[$resource->id] ?? null;
+
+        return $resource->type === 'calendar' && $owner !== null && $this->isMember($scope, $owner)
+            ? new OwnerReference(OwnerType::PERSON, $owner) : null;
     }
 
     public function canManageRules(Scope $scope, string $personId, ResourceReference $resource, OwnerReference $owner): bool
     {
-        return $this->ownerOf($scope, $resource) == $owner && $personId === $owner->id;
+        return $personId === $this->approverFor($scope, $resource, $owner);
     }
 
     public function approverFor(Scope $scope, ResourceReference $resource, OwnerReference $owner): ?string
     {
-        return $this->ownerOf($scope, $resource) == $owner ? $owner->id : null;
+        if ($this->ownerOf($scope, $resource) != $owner) {
+            return null;
+        }
+
+        return $owner->type === OwnerType::WORKSPACE ? 'pauline' : $owner->id;
     }
 
     public function execute(Invocation $frozenCall, array $approvedTargets): ExecutionResult
     {
-        $calendar = $frozenCall->arguments['calendar'];
-        if ($approvedTargets != [new ResourceReference('calendar', $calendar)]) {
+        $target = $frozenCall->toolName === 'send'
+            ? new ResourceReference('sender', 'household')
+            : new ResourceReference('calendar', $frozenCall->arguments['calendar']);
+        if ($approvedTargets != [$target]) {
             return new ExecutionResult(ExecutionStatus::FAILED);
         }
 
         $this->executions++;
+        $calendar = $target->id;
         $result = match ($frozenCall->toolName) {
             'availability' => ['available' => $this->times[$calendar] === null],
             'reschedule' => ['time' => $this->times[$calendar] = $frozenCall->arguments['time']],
             'delete' => ['time' => $this->times[$calendar] = null],
+            'send' => ['accepted' => true],
             default => throw new InvalidArgumentException('Unknown fixture tool.'),
         };
 
