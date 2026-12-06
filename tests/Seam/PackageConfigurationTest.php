@@ -47,6 +47,10 @@ it('boots with package defaults and caches an env-backed published override', fu
             'grant_lifetime_minutes' => 5,
             'approval_lifetime_minutes' => 15,
             'retention_days' => 30,
+            'schedule' => [
+                'recover_approvals' => '* * * * *',
+                'prune' => '0 0 * * *',
+            ],
         ];
         expect(File::exists($configPath))->toBeFalse()
             ->and(config('shared-tool-governance'))->toBe($defaults);
@@ -65,6 +69,7 @@ it('boots with package defaults and caches an env-backed published override', fu
                 'grant_lifetime_minutes' => 5,
                 'approval_lifetime_minutes' => '7',
                 'retention_days' => 30,
+                'schedule' => $defaults['schedule'],
             ])
             ->and(Configuration::duration('approval_lifetime_minutes'))->toBe(7);
     } finally {
