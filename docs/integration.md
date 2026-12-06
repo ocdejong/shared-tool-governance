@@ -60,7 +60,9 @@ Group chat authorization to see the preview and the list of people allowed to vo
 | An owner is unreachable during staging, for example when there is no eligible approver. | Listen for the after-commit `Approvals\ApprovalUndeliverable` event, scoped by `scope` and `invocationId`. Its `reason` is null in this case. Zero cards are staged. | The privacy-safe response is `pending_approval` until expiry. |
 | A recorded vote leaves no distinct assignment of eligible people that can complete the call. | The after-commit `ApprovalUndeliverable` event has reason `distinct_completion_impossible`. The package issues zero grants. | Both the receipt and reauthorization return terminal `approval_undeliverable`. |
 
-A transient notifier failure on a staged request can be retried with the same delivery ID.
+For a channel whose provider cannot deduplicate a request, implement `Contracts\AtMostOnceApprovalChannel` alongside `ApprovalNotifier` or `GroupApprovalChannel`. The delivery job must enter outside a database transaction. It commits a claim, then locks the invocation again and rechecks the deadline, authority and any group disclosure before calling the adapter. Return the exact provider card ID. Replies are refused until that card commits.
+
+The adapter gets one send attempt per delivery ID once the claim commits. Disable retries that can repeat a provider post inside the adapter. If the job stops before the claim commits, delivery can retry. If it stops after the claim commits and the card is still missing, `ApprovalWork::recover()` ends the call once the claim is at least 60 seconds old. It emits the after-commit `ApprovalUndeliverable` event with reason `delivery_unknown`, even if other cards were delivered. The requester receipt reports `approval_undeliverable`. The host can use the event to announce that delivery could not be confirmed.
 
 ## Deliver delegated results
 
@@ -78,7 +80,7 @@ Use `Approvals::receipt($invocationId)` for the requester's status and outcome i
 | --- | --- |
 | `denied` | Policy refused the call. |
 | `pending_approval` | Required approvals are outstanding, or the call could not stage any cards and is awaiting expiry. |
-| `approval_undeliverable` | A recorded vote made distinct completion impossible. The call is terminal. |
+| `approval_undeliverable` | Distinct completion became impossible or the approval prompt's delivery could not be confirmed. The call is terminal. |
 | `approved` | All required approvals arrived. The worker still needs to resume the call. |
 | `declined` | A required approver declined. |
 | `expired` | The approval window closed before the call could proceed. |
@@ -94,7 +96,7 @@ Configure a persistent Laravel queue such as the database queue. Run `php artisa
 
 In `config/shared-tool-governance.php`, set `schedule.recover_approvals` and `schedule.prune` to cron expressions. Recovery runs every minute by default (`* * * * *`), and the `shared-tool-governance:prune` command runs daily at midnight (`0 0 * * *`). Set either key to `null` to omit that job, or set `schedule` itself to `null` to omit both jobs.
 
-If an approval notifier or group channel throws, the delivery job retries with the same delivery ID. If a worker dies with a reserved job, the broker can redeliver it after its visibility timeout (`retry_after` with Laravel's database queue). A repeated resume job can execute only once because the grant is consumed before the external call. A worker that dies after issuing the grant but before consuming it leaves an unused grant.
+For channels without the claim marker, the delivery job retries thrown failures with the same delivery ID. If a worker dies with a reserved job, the broker can redeliver it after its visibility timeout (`retry_after` with Laravel's database queue). A repeated resume job can execute only once because the grant is consumed before the external call. A worker that dies after issuing the grant but before consuming it leaves an unused grant.
 
 `DeliverApproval` and `ResumeApproval` use backoffs of 10, 30, 60 and 120 seconds and stop after five exceptions. For newly queued approval jobs, Laravel 13.34 and later count a crash on redelivery if the previous attempt's processing marker is still in the cache. Use a cache store that all queue workers share and that survives worker restarts. Each job's queue retry window ends at the later of the approval deadline or 10 minutes after enqueue, so recovery can still queue a job to record expiry. Delivery and resumption still enforce the original approval deadline.
 
