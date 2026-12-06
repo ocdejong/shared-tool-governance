@@ -85,7 +85,15 @@ The `outcome` field is separate. The values are `success` (`Data\ExecutionStatus
 
 ## Run the queue and scheduler
 
-Configure a persistent Laravel queue such as the database queue. Run `php artisan queue:work` against the configured connection and queue so it can deliver pending cards, resume approved calls and deliver delegated results. Run Laravel's scheduler with `schedule:run` every minute or a long-running `php artisan schedule:work`. The package registers approval recovery every minute and the `shared-tool-governance:prune` command daily.
+Configure a persistent Laravel queue such as the database queue. Run `php artisan queue:work` against the configured connection and queue so it can deliver pending cards, resume approved calls and deliver delegated results. Run Laravel's scheduler with `schedule:run` every minute or a long-running `php artisan schedule:work`.
+
+In `config/shared-tool-governance.php`, set `schedule.recover_approvals` and `schedule.prune` to cron expressions. Recovery runs every minute by default (`* * * * *`), and the `shared-tool-governance:prune` command runs daily at midnight (`0 0 * * *`). Set either key to `null` to omit that job, or set `schedule` itself to `null` to omit both jobs.
+
+If an approval notifier or group channel throws, the delivery job retries with the same delivery ID. If a worker dies with a reserved job, the broker can redeliver it after its visibility timeout (`retry_after` with Laravel's database queue). A repeated resume job can execute only once because the grant is consumed before the external call. A worker that dies after issuing the grant but before consuming it leaves an unused grant.
+
+Both jobs use backoffs of 10, 30, 60 and 120 seconds and stop after five exceptions. Configure a cache store shared by the workers so Laravel can count those exceptions. Delivery has a 60-second timeout and resume uses the worker timeout. Set the broker's redelivery window longer than both timeouts. The queue retry window ends at the later of the approval deadline or 10 minutes after enqueue, so recovery can still queue a job to record expiry. Delivery and resumption still enforce the original approval deadline.
+
+If a process dies after commit but before the queue push, no job exists for the broker to retry. Scheduled recovery finds that work. With a slower cadence it may first find a call after the deadline, in which case the call expires without a card or execution. Recording expiry can take up to one recovery interval plus queue wait. Receipts show expiry as soon as the deadline passes.
 
 From a package checkout, run `bin/consumer-smoke --demo HEAD` to see these steps in a clean Laravel app with a fresh worker process.
 

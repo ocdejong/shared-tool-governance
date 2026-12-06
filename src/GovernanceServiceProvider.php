@@ -53,10 +53,22 @@ final class GovernanceServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->commands([PruneGovernanceActivity::class]);
         $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
-            $schedule->call(static fn () => app(ApprovalWork::class)->recover())
-                ->name('shared-tool-governance:recover-approvals')
-                ->everyMinute();
-            $schedule->command(PruneGovernanceActivity::class)->daily();
+            if (config('shared-tool-governance.schedule', []) === null) {
+                return;
+            }
+
+            $defaults = require __DIR__.'/../config/shared-tool-governance.php';
+            $crons = config()->array('shared-tool-governance.schedule', []) + $defaults['schedule'];
+
+            if ($crons['recover_approvals'] !== null) {
+                $schedule->call(static fn () => app(ApprovalWork::class)->recover())
+                    ->name('shared-tool-governance:recover-approvals')
+                    ->cron($crons['recover_approvals']);
+            }
+
+            if ($crons['prune'] !== null) {
+                $schedule->command(PruneGovernanceActivity::class)->cron($crons['prune']);
+            }
         });
     }
 }
