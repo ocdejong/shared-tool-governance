@@ -125,8 +125,8 @@ return new class extends Migration
             $table->text('payload')->nullable();
             $table->string('card_id')->nullable();
             $table->timestampTz('delivered_at')->nullable();
-            $table->boolean('is_group')->default(false);
             $table->timestampsTz();
+            $table->boolean('is_group')->default(false);
         });
 
         Schema::create('governance_audit_events', function (Blueprint $table): void {
