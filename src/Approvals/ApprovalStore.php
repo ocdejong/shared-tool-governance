@@ -236,7 +236,8 @@ final class ApprovalStore
         return $row === null ? $floor : max($floor, self::expiresAt($row));
     }
 
-    public static function move(GovernanceInvocation $row, string $status): void
+    /** @param array<string, mixed> $auditDetails */
+    public static function move(GovernanceInvocation $row, string $status, array $auditDetails = []): void
     {
         $changes = ['status' => $status];
         if (in_array($status, ['declined', 'expired', 'revoked', 'approved_unused', 'approval_undeliverable'], true)) {
@@ -244,7 +245,7 @@ final class ApprovalStore
         }
 
         $row->forceFill($changes)->save();
-        InvocationStore::audit($row, $status);
+        InvocationStore::audit($row, $status, $auditDetails);
 
         if (in_array($status, ['declined', 'expired', 'revoked', 'approved_unused', 'approval_undeliverable', 'granted'], true)) {
             self::approvals($row)->update(['preview' => null]);

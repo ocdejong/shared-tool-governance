@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Ocdejong\SharedToolGovernance\Outbox;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Ocdejong\SharedToolGovernance\Approvals\ApprovalStore;
+use Ocdejong\SharedToolGovernance\Approvals\ApprovalUndeliverable;
 use Ocdejong\SharedToolGovernance\Grants\GrantClock;
 use Ocdejong\SharedToolGovernance\Jobs\DeliverApproval;
 use Ocdejong\SharedToolGovernance\Jobs\ResumeApproval;
@@ -15,6 +17,8 @@ use Ocdejong\SharedToolGovernance\Models\GovernanceOutboxMessage;
 
 final class ApprovalWork
 {
+    private const int CLAIM_TIMEOUT_SECONDS = 60;
+
     /** @internal */
     public static function deliverFor(int $rowId): void
     {
@@ -30,6 +34,8 @@ final class ApprovalWork
     /** Requeue committed work after lost wakeups, missed deliveries or worker restarts. */
     public function recover(): void
     {
+        self::recoverClaims();
+
         $model = new GovernanceInvocation;
         $now = now();
         $deadline = $model->fromDateTime($now);
@@ -54,6 +60,41 @@ final class ApprovalWork
             ->each(static fn (object $row) => self::resume((int) $row->id));
 
         self::deliverPending();
+    }
+
+    private static function recoverClaims(): void
+    {
+        $cutoff = now()->subSeconds(self::CLAIM_TIMEOUT_SECONDS)->format((new GovernanceOutboxMessage)->getDateFormat());
+        $candidates = self::staleClaims($cutoff);
+        $candidates->getQuery()->whereIn('invocation_row_id', GovernanceInvocation::query()
+            ->where('status', 'pending_approval')->select('id'))->useWritePdo();
+
+        foreach ($candidates->lazyById() as $message) {
+            DB::transaction(static function () use ($message, $cutoff): void {
+                $row = ApprovalDelivery::lockClaimInvocation((int) $message->getAttribute('invocation_row_id'));
+                if ($row === null || $row->getAttribute('status') !== 'pending_approval' || ApprovalStore::hasCombinedLegacyCard($row)
+                    || ! self::staleClaims($cutoff)->whereKey($message->getKey())->exists()) {
+                    return;
+                }
+
+                ApprovalStore::move($row, 'approval_undeliverable', ['reason' => ApprovalUndeliverable::DELIVERY_UNKNOWN]);
+                event(new ApprovalUndeliverable(
+                    ApprovalStore::scope($row),
+                    $row->getAttribute('invocation_id'),
+                    ApprovalUndeliverable::DELIVERY_UNKNOWN,
+                ));
+            });
+        }
+    }
+
+    /** @return Builder<GovernanceOutboxMessage> */
+    private static function staleClaims(string $cutoff): Builder
+    {
+        // An undelivered pending message loses its payload only when claimed.
+        $query = GovernanceOutboxMessage::query();
+        $query->getQuery()->whereNull('delivered_at')->whereNull('payload')->where('updated_at', '<=', $cutoff);
+
+        return $query;
     }
 
     private static function deliverPending(?int $rowId = null): void
