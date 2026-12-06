@@ -7,11 +7,13 @@ namespace Ocdejong\SharedToolGovernance\Jobs;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Queue\Attributes\Timeout;
 use Ocdejong\SharedToolGovernance\Contracts\CompletionHandler;
 use Ocdejong\SharedToolGovernance\Data\ExecutionResult;
 use Ocdejong\SharedToolGovernance\Data\Scope;
 
 /** @internal */
+#[Timeout(60)]
 final class DeliverCompletion implements ShouldBeEncrypted, ShouldQueue
 {
     use Queueable;

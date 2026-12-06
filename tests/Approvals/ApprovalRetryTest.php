@@ -127,7 +127,7 @@ it('redelivers an abandoned resume and executes the frozen call only once', func
             'retryUntil' => now()->addMinutes(15)->getTimestamp(),
             'backoff' => '10,30,60,120',
             'maxExceptions' => 5,
-            'timeout' => null,
+            'timeout' => 60,
         ]);
     $this->travel(89)->seconds();
     runApprovalWorker();
@@ -145,6 +145,7 @@ it('redelivers an abandoned resume and executes the frozen call only once', func
         'retryUntil' => null,
         'backoff' => null,
         'maxExceptions' => null,
+        'timeout' => null,
     ]);
     $queue->pushRaw(json_encode($legacy, JSON_THROW_ON_ERROR));
     runApprovalWorker();
