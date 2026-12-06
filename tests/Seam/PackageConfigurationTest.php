@@ -78,7 +78,7 @@ it('boots with package defaults and caches an env-backed published override', fu
 it('applies configured lifetimes at issuance and retention when pruning', function (int|string $grantMinutes, int|string $approvalMinutes, int|string $retentionDays): void {
     expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     $this->beforeApplicationDestroyed(function (): void {
-        expect(Artisan::call('migrate:rollback'))->toBe(0, Artisan::output());
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
     Queue::fake();
 
@@ -153,7 +153,7 @@ it('applies configured lifetimes at issuance and retention when pruning', functi
 it('rejects invalid durations before issuing work or pruning private inputs', function (mixed $invalid): void {
     expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     $this->beforeApplicationDestroyed(function (): void {
-        expect(Artisan::call('migrate:rollback'))->toBe(0, Artisan::output());
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
     Queue::fake();
 

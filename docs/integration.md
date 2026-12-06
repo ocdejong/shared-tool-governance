@@ -2,7 +2,7 @@
 
 [Install the package and run its migrations](../README.md#install-in-a-laravel-13-app). The package uses the host's default database connection and Laravel `APP_KEY` for encrypted governance data. Share the host's `APP_KEY` and `app.timezone` configuration across web, queue and scheduler processes.
 
-SQLite and PostgreSQL are covered by the repository's integration checks. The database clock code also has branches for MySQL, MariaDB and SQL Server. Those drivers are outside the current test matrix. Grant deadlines use database time. See [recent use and retention](retention.md) for the migration order on an existing governance installation.
+SQLite and PostgreSQL are covered by the repository's integration checks. The database clock code also has branches for MySQL, MariaDB and SQL Server. Those drivers are outside the current test matrix. Grant deadlines use database time. See [recent use and retention](retention.md) for upgrading and rolling back the governance schema.
 
 ## Register the host services
 
@@ -100,7 +100,7 @@ bin/dist-install --github <full-sha>
 
 The local run builds and tests a versioned Composer ZIP from the selected Git revision and prints its SHA-256 and path. To rebuild it, run the same command from a checkout containing that revision and record the checksum of the ZIP produced by the new run. The GitHub run verifies the ZIP fetched for the pushed SHA using temporary Composer metadata. Both run the appointment README in a fresh app with cached config. The consumer installs the package into `vendor/` without a package checkout, path repository or Git history.
 
-Track 01 owns the pre-tag migration fold and the existing-database check for that fold. The planner records the evidence in Track 01 and refreshes the SHA, CI links, install results and checksum if cleanup, rebase or merge changes the revision. This example uses a local fixture channel. Hosting an authenticated channel or a production appointment integration is the host's responsibility. MySQL, MariaDB and SQL Server remain outside the tested database scope.
+This example uses a local fixture channel. Hosting an authenticated channel or a production appointment integration is the host's responsibility.
 
 Once Olivier publishes 0.1, verify resolution from Packagist and check that the installed ZIP matches the release commit.
 

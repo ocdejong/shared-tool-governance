@@ -3,12 +3,39 @@
 declare(strict_types=1);
 
 use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Migrations\MigrationRepositoryInterface;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Ocdejong\SharedToolGovernance\Database\GovernanceRollback;
 
 return new class extends Migration
 {
+    private const array RETIRED = [
+        '2026_11_24_000000_create_governance_tables',
+        '2026_11_24_000001_add_receipt_targets_to_governance_invocations',
+        '2026_11_24_000002_allow_encrypted_invocation_reasons',
+        '2026_11_24_000003_move_invocation_reason_into_frozen_inputs',
+        '2026_11_24_000004_add_approval_deadline_to_governance_invocations',
+        '2026_11_24_000005_add_eligible_approval_cards',
+        '2026_11_24_000006_add_group_approval_prompts',
+    ];
+
     public function up(): void
+    {
+        $retired = $this->appliedRetiredMigrations();
+        if ($retired === []) {
+            $this->createTables();
+
+            return;
+        }
+
+        if (count($retired) !== count(self::RETIRED)) {
+            throw new RuntimeException('Partial governance migration history: install 5c2a5d6, migrate, then upgrade.');
+        }
+    }
+
+    private function createTables(): void
     {
         Schema::create('governance_resource_bindings', function (Blueprint $table): void {
             $table->id();
@@ -46,7 +73,6 @@ return new class extends Migration
             $table->string('requester_id');
             $table->string('runtime_id');
             $table->string('executor_id');
-            $table->text('reason');
             $table->json('audience');
             $table->text('frozen_inputs')->nullable();
             $table->char('fingerprint', 64);
@@ -55,6 +81,9 @@ return new class extends Migration
             $table->string('provider_reference')->nullable();
             $table->timestampTz('outcome_recorded_at')->nullable();
             $table->timestampsTz();
+
+            $table->text('receipt_targets')->nullable();
+            $table->timestampTz('approval_expires_at')->nullable();
 
             $table->unique(['host_scope', 'household_id', 'invocation_id'], 'governance_invocation_scope_unique');
         });
@@ -73,7 +102,9 @@ return new class extends Migration
             $table->timestampTz('expires_at');
             $table->timestampsTz();
 
-            $table->unique(['invocation_row_id', 'owner_type', 'owner_id'], 'governance_invocation_owner_unique');
+            $table->string('approval_mode', 8)->nullable();
+            $table->ulid('group_delivery_id')->nullable()->index();
+            $table->unique(['invocation_row_id', 'owner_type', 'owner_id', 'approver_id'], 'governance_requirement_person_unique');
         });
 
         Schema::create('governance_grants', function (Blueprint $table): void {
@@ -94,6 +125,7 @@ return new class extends Migration
             $table->text('payload')->nullable();
             $table->string('card_id')->nullable();
             $table->timestampTz('delivered_at')->nullable();
+            $table->boolean('is_group')->default(false);
             $table->timestampsTz();
         });
 
@@ -112,12 +144,42 @@ return new class extends Migration
 
     public function down(): void
     {
-        Schema::dropIfExists('governance_audit_events');
-        Schema::dropIfExists('governance_outbox_messages');
-        Schema::dropIfExists('governance_grants');
-        Schema::dropIfExists('governance_approvals');
-        Schema::dropIfExists('governance_invocations');
-        Schema::dropIfExists('governance_rule_revisions');
-        Schema::dropIfExists('governance_resource_bindings');
+        $connection = DB::connection();
+        if ($connection->pretending()) {
+            $this->dropTablesAndRetiredLedger();
+
+            return;
+        }
+
+        $connection->transaction(function () use ($connection): void {
+            GovernanceRollback::lockTables($connection);
+            GovernanceRollback::ensureEmpty($connection);
+            $this->dropTablesAndRetiredLedger();
+        });
+    }
+
+    private function dropTablesAndRetiredLedger(): void
+    {
+        foreach (GovernanceRollback::TABLES as $table) {
+            Schema::dropIfExists($table);
+        }
+
+        $repository = $this->repository();
+        foreach ($this->appliedRetiredMigrations() as $migration) {
+            $repository->delete((object) ['migration' => $migration]);
+        }
+    }
+
+    /** @return array<string> */
+    private function appliedRetiredMigrations(): array
+    {
+        return DB::connection()->withoutPretending(
+            fn (): array => array_intersect(self::RETIRED, $this->repository()->getRan()),
+        );
+    }
+
+    private function repository(): MigrationRepositoryInterface
+    {
+        return app('migration.repository');
     }
 };

@@ -9,22 +9,15 @@ An unexpired, unredeemed grant reads as `granted` without an outcome. An expired
 
 ## Upgrading a live installation
 
-Fresh installations can run the full migration set. For an existing installation with active governance traffic, apply the changes in this order.
+The folded migration creates the governance tables on a fresh install. If your migration ledger already contains all seven package migrations from `5c2a5d6`, run `php artisan migrate` after upgrading. Laravel records the folded migration and leaves the existing tables, data and seven ledger entries intact. Reinstalling `5c2a5d6` after adoption leaves its migrations up to date.
 
-1. Run the nullable-column migration using the new package files while the previous application still serves traffic. From the Laravel application, run `php artisan migrate --path=vendor/ocdejong/shared-tool-governance/database/migrations/2026_11_24_000002_allow_encrypted_invocation_reasons.php`.
-2. Hand governance requests and approval queues to the new application and workers together. Keep pending jobs in the queue for the new workers. The new code can resume calls from either storage format. Start using its authorizer once the previous workers have stopped consuming, since those workers can only resume calls with a plaintext reason.
-3. Run `php artisan migrate` once the previous application and workers have stopped using governance. The remaining migration copies retained reasons into encrypted frozen inputs and drops the legacy column. Reasons on already-pruned calls are discarded.
+If only some of the seven package migrations are recorded, Artisan refuses the fold. Install `5c2a5d6`, run `php artisan migrate` to complete that chain, then upgrade and migrate again.
 
-Rolling back the drop restores retained reasons to a nullable plaintext column, including reasons for calls that are still pending. Already-pruned reasons stay deleted. The new runtime continues to work with the restored schema. If you also roll back the application, keep approval processing on compatible workers until the older runtime takes over authorization and any calls created during the rollback have a restored reason or have reached a terminal state.
+## Rolling back the governance schema
 
-## Rolling back approval migrations
+Pause governance traffic and workers and let in-flight work finish before rolling back. The migration drops all governance tables only when they are empty. It also clears the seven retired ledger entries if present, so a later migrate can create the schema again.
 
-Before running `php artisan migrate:rollback`, stop incoming governance calls and replies, and pause approval delivery, resumption, recovery, and pruning workers. Wait for in-flight governance work to finish and keep pending jobs queued. Run the rollback using the current package files and Laravel's default migrator. The package checks the selected migrations before Artisan changes the schema or migration ledger. A custom migrator needs its own batch preflight. The individual migrations still check the evidence they would remove.
-
-- Migration 000006 stores shared approval card bindings. Rolling it back requires that no shared card bindings remain in the approval or outbox history. Private cards can stay when 000005 stays applied.
-- Migration 000005 stores approval modes and permits multiple voters for one owner on a call. Rolling it back requires that every retained approval has legacy semantics and fits the old one-approval-per-invocation-and-owner key. Legacy single-owner and separate named-owner approvals can survive a rollback and re-upgrade.
-
-These checks include pending and terminal calls. If Artisan refuses the rollback, keep the current schema and resume traffic with the compatible application and workers. Keep the consent rows and card bindings for receipts and replies. If the rollback succeeds, hand authorization and approval processing over together to application code and workers that support the resulting schema before resuming traffic. The reason rollback rules above still apply.
+If any governance row remains, rollback refuses. With Laravel's default migrator, the package checks before rolling back any migration in the selected batch, including host migrations. Hosts that replace the migrator need the same batch check. Keep the existing schema if you need to use the previous application revision. A fully adopted install can return to `5c2a5d6` by reinstalling that revision with the database in place.
 
 ## Pruning
 

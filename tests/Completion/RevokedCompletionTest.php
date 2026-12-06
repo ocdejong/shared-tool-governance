@@ -22,7 +22,7 @@ require_once __DIR__.'/../../examples/two-owner/TwoOwnerServiceProvider.php';
 it('withholds the completed result when the host audience changes after execution', function (): void {
     expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     $this->beforeApplicationDestroyed(static function (): void {
-        expect(Artisan::call('migrate:rollback'))->toBe(0, Artisan::output());
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
     config(['cache.stores.database.driver' => 'array']);
     Queue::fake()->serializeAndRestore();

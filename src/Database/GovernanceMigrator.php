@@ -20,10 +20,8 @@ final class GovernanceMigrator extends Migrator
             // Laravel filters the ledger by path inside this method, then commits each down separately.
             $files = $this->getMigrationFiles($paths);
             $selected = array_intersect_key($files, array_flip(array_column($migrations, 'migration')));
-            if (isset($selected[ApprovalRollback::ELIGIBLE_CARDS])) {
-                ApprovalRollback::withoutEligibleCards($this->resolveConnection($this->connection));
-            } elseif (isset($selected[ApprovalRollback::GROUP_PROMPTS])) {
-                ApprovalRollback::withoutGroupPrompts($this->resolveConnection($this->connection));
+            if (isset($selected[GovernanceRollback::MIGRATION])) {
+                GovernanceRollback::ensureEmpty($this->resolveConnection($this->connection));
             }
         }
 

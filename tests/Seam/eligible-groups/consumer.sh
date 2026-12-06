@@ -4,6 +4,7 @@ set -euo pipefail
 fixture=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$fixture" rev-parse --show-toplevel)
 cut=$(git -C "$repo" rev-parse '546281a^{commit}')
+legacy=$(git -C "$repo" rev-parse '5c2a5d6^{commit}')
 target=$(git -C "$repo" rev-parse --verify --end-of-options "${1:-HEAD}^{commit}")
 driver=sqlite
 if [[ -v DB_DATABASE ]]; then
@@ -20,7 +21,7 @@ scratch=$(mktemp -d)
 schema=
 cleanup() {
     if [[ -n $schema ]]; then
-        host_db "DROP SCHEMA IF EXISTS $schema CASCADE" || {
+        host_db "DROP SCHEMA IF EXISTS ${schema}_fresh, $schema CASCADE" || {
             echo "Could not remove test schema $schema" >&2
             return 1
         }
@@ -42,7 +43,7 @@ host_db() {
 }
 if [[ $driver == pgsql ]]; then
     schema="eligible_groups_${BASHPID}_${RANDOM}"
-    host_db "CREATE SCHEMA $schema"
+    host_db "CREATE SCHEMA $schema; CREATE SCHEMA ${schema}_fresh"
 fi
 
 export APP_ENV=testing APP_KEY="$(php -r 'echo "base64:".base64_encode(random_bytes(32));')"
@@ -55,7 +56,7 @@ compose() {
     composer --no-interaction --no-ansi --no-plugins "$@"
 }
 
-for stage in cut target; do
+for stage in cut legacy target; do
     mkdir "$scratch/$stage"
     git -C "$repo" archive "${!stage}" | tar -x -C "$scratch/$stage"
 done
@@ -73,7 +74,7 @@ php -r '
     }
 '
 cp "$fixture/consumer.php" ./eligible-groups.php
-cp "$fixture/GroupChat.php" "$fixture/group-scenarios.php" .
+cp "$fixture/GroupChat.php" "$fixture/group-scenarios.php" "$fixture/schema.php" .
 install_package() {
     local stage=$1
     local version="dev-groups-$stage-${!stage}"
@@ -86,7 +87,24 @@ install_package() {
 install_package cut
 php eligible-groups.php seed
 php eligible-groups.php worker
+install_package legacy
+php schema.php > "$scratch/legacy-schema.json"
 install_package target
+php schema.php > "$scratch/adopted-schema.json"
+diff -u "$scratch/legacy-schema.json" "$scratch/adopted-schema.json"
+(
+    if [[ $driver == sqlite ]]; then
+        export DB_DATABASE="$scratch/fresh.sqlite"
+        touch "$DB_DATABASE"
+    else
+        export DB_SEARCH_PATH="${schema}_fresh"
+    fi
+    php artisan migrate --force --no-ansi --quiet
+    php schema.php > "$scratch/folded-schema.json"
+)
+diff -u "$scratch/legacy-schema.json" "$scratch/folded-schema.json"
+echo "Fresh and adopted governance schemas match 5c2a5d6 ($driver)."
+
 php eligible-groups.php upgrade
 php eligible-groups.php worker
 php eligible-groups.php verify-upgrade
