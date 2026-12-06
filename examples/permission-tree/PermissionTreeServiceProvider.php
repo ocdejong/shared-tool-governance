@@ -81,11 +81,6 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
         }
     }
 
-    public function current(): InvocationContext
-    {
-        return new InvocationContext(new Scope('permission-tree-example', $this->workspace), $this->viewer, 'settings-demo', [$this->viewer]);
-    }
-
     public function registerSender(ToolRegistry $tools): void
     {
         $tools->register(new ToolDefinition(
@@ -101,6 +96,11 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
             resultSchema: ['type' => 'object'],
             approvalPreview: static fn (Invocation $call) => new ApprovalPreview($call->reason, 'Send a fixture message'),
         ));
+    }
+
+    public function current(): InvocationContext
+    {
+        return new InvocationContext(new Scope('permission-tree-example', $this->workspace), $this->viewer, 'settings-demo', [$this->viewer]);
     }
 
     public function forInvocation(Scope $scope, string $invocationId): ?InvocationContext
@@ -142,22 +142,20 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
 
     public function execute(Invocation $frozenCall, array $approvedTargets): ExecutionResult
     {
-        if ($frozenCall->toolName === 'send' && $approvedTargets == [new ResourceReference('sender', 'household')]) {
-            $this->executions++;
-
-            return new ExecutionResult(ExecutionStatus::SUCCEEDED, ['accepted' => true]);
-        }
-
-        $calendar = $frozenCall->arguments['calendar'];
-        if ($approvedTargets != [new ResourceReference('calendar', $calendar)]) {
+        $target = $frozenCall->toolName === 'send'
+            ? new ResourceReference('sender', 'household')
+            : new ResourceReference('calendar', $frozenCall->arguments['calendar']);
+        if ($approvedTargets != [$target]) {
             return new ExecutionResult(ExecutionStatus::FAILED);
         }
 
         $this->executions++;
+        $calendar = $target->id;
         $result = match ($frozenCall->toolName) {
             'availability' => ['available' => $this->times[$calendar] === null],
             'reschedule' => ['time' => $this->times[$calendar] = $frozenCall->arguments['time']],
             'delete' => ['time' => $this->times[$calendar] = null],
+            'send' => ['accepted' => true],
             default => throw new InvalidArgumentException('Unknown fixture tool.'),
         };
 
