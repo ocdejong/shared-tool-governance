@@ -87,7 +87,7 @@ The `outcome` field is separate. The values are `success` (`Data\ExecutionStatus
 
 Configure a persistent Laravel queue such as the database queue. Run `php artisan queue:work` against the configured connection and queue so it can deliver pending cards, resume approved calls and deliver delegated results. Run Laravel's scheduler with `schedule:run` every minute or a long-running `php artisan schedule:work`.
 
-In `config/shared-tool-governance.php`, set `schedule.recover_approvals` and `schedule.prune` to cron expressions. Recovery runs every minute by default (`* * * * *`), and the `shared-tool-governance:prune` command runs daily at midnight (`0 0 * * *`). Set either key to `null` to omit that job from the scheduler.
+In `config/shared-tool-governance.php`, set `schedule.recover_approvals` and `schedule.prune` to cron expressions. Recovery runs every minute by default (`* * * * *`), and the `shared-tool-governance:prune` command runs daily at midnight (`0 0 * * *`). Set either key to `null` to omit that job, or set `schedule` itself to `null` to omit both jobs.
 
 Approval recovery backs up the after-commit dispatch for approval delivery and resumption. It also queues expiry for pending calls that have passed their approval deadline. A slower recovery cadence can delay recording that expiry by up to one interval, plus any time the expiry job waits in the queue. Receipts show the call as expired as soon as its deadline passes.
 

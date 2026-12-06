@@ -12,7 +12,7 @@ use Ocdejong\SharedToolGovernance\Jobs\ResumeApproval;
 use Ocdejong\SharedToolGovernance\Models\GovernanceInvocation;
 use Ocdejong\SharedToolGovernance\Tests\Approvals\ApprovalHost;
 
-it('registers the host schedule with defaults for omitted jobs', function (array $overrides, array $recovery, array $prune): void {
+it('registers the host schedule with defaults for omitted jobs', function (?array $overrides, array $recovery, array $prune): void {
     if ($overrides !== []) {
         config(['shared-tool-governance.schedule' => $overrides]);
     }
@@ -29,7 +29,20 @@ it('registers the host schedule with defaults for omitted jobs', function (array
     'recovery disabled' => [['recover_approvals' => null], [], ['0 0 * * *']],
     'prune disabled' => [['prune' => null], ['* * * * *'], []],
     'both disabled' => [['recover_approvals' => null, 'prune' => null], [], []],
+    'schedule disabled' => [null, [], []],
 ]);
+
+it('lists the host schedule when the package schedule is disabled', function (): void {
+    config(['shared-tool-governance.schedule' => null]);
+    app(Schedule::class)->call(static fn () => null)->name('host-job')->hourly();
+
+    $result = Artisan::call('schedule:list');
+    $output = Artisan::output();
+
+    expect($result)->toBe(0, $output)
+        ->and($output)->toContain('host-job')
+        ->not->toContain('shared-tool-governance:');
+});
 
 it('expires an overdue approval on the first hourly recovery run after its deadline', function (): void {
     expect(Artisan::call('migrate'))->toBe(0, Artisan::output());

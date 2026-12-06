@@ -53,6 +53,10 @@ final class GovernanceServiceProvider extends ServiceProvider
         $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->commands([PruneGovernanceActivity::class]);
         $this->callAfterResolving(Schedule::class, static function (Schedule $schedule): void {
+            if (config('shared-tool-governance.schedule', []) === null) {
+                return;
+            }
+
             $defaults = require __DIR__.'/../config/shared-tool-governance.php';
             $crons = config()->array('shared-tool-governance.schedule', []) + $defaults['schedule'];
 
