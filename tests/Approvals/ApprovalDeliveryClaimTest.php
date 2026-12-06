@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Database\Events\TransactionCommitted;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
@@ -41,7 +42,20 @@ beforeEach(function (): void {
     $this->freezeSecond();
 });
 
-it('recovers an interrupted delivery claim once without posting again', function (bool $postBeforeInterrupt): void {
+it('recovers an interrupted delivery claim once without posting again', function (bool $postBeforeInterrupt, bool $acrossFallback = false): void {
+    if ($acrossFallback) {
+        $originalTimezone = date_default_timezone_get();
+        config([
+            'app.timezone' => 'Europe/Amsterdam',
+            'shared-tool-governance.approval_lifetime_minutes' => 120,
+        ]);
+        date_default_timezone_set('Europe/Amsterdam');
+        $this->beforeApplicationDestroyed(static function () use ($originalTimezone): void {
+            date_default_timezone_set($originalTimezone);
+        });
+        $this->travelTo(Date::parse('2026-10-25T01:57:10+02:00'));
+    }
+
     $host = new ApprovalHost;
     $host->bind();
     $notifier = Mockery::mock(ApprovalNotifier::class.', '.AtMostOnceApprovalChannel::class);
@@ -59,7 +73,12 @@ it('recovers an interrupted delivery claim once without posting again', function
 
     app()->instance(ApprovalNotifier::class, $notifier);
     expect(app(Authorizer::class)->authorize($host->call())->status)->toBe('pending_approval');
-    $this->travel(3)->minutes();
+    if ($acrossFallback) {
+        $this->travelTo(Date::parse('2026-10-25T02:00:10+01:00'));
+        expect(now()->format('c'))->toBe('2026-10-25T02:00:10+01:00');
+    } else {
+        $this->travel(3)->minutes();
+    }
     if (! $postBeforeInterrupt) {
         Event::listen(TransactionCommitted::class, static function (): never {
             throw new RuntimeException('Worker interrupted.');
@@ -85,6 +104,8 @@ it('recovers an interrupted delivery claim once without posting again', function
 
     Queue::fake();
     $deliver();
+    app(ApprovalWork::class)->recover();
+    expect($unknown)->toBe([]);
     $this->travel(59)->seconds();
     app(ApprovalWork::class)->recover();
     Queue::assertNothingPushed();
@@ -100,7 +121,11 @@ it('recovers an interrupted delivery claim once without posting again', function
         ->and(GovernanceAuditEvent::query()->where('event', 'approval_undeliverable')->sole()->getAttribute('details'))->toBe(['reason' => 'delivery_unknown'])
         ->and($host->inbox->cards($host->context->scope, 'alice'))->toHaveCount((int) $postBeforeInterrupt)
         ->and($host->executions)->toBe([]);
-})->with(['committed before send' => [false], 'sent before rollback' => [true]]);
+})->with([
+    'committed before send' => [false],
+    'sent before rollback' => [true],
+    'claim after the clock falls back' => [false, true],
+]);
 
 it('recovers the original message when the claim write rolls back', function (): void {
     $host = new ApprovalHost;

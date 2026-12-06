@@ -99,7 +99,8 @@ final readonly class ApprovalDelivery
             return null;
         }
 
-        $message->forceFill(['payload' => null])->save();
+        // SQLite timestamps carry no offset. UTC keeps claim age monotonic across clock changes.
+        $message->forceFill(['payload' => null, 'updated_at' => now()->utc()])->save();
 
         return fn () => $this->sendClaim($rowId, $message, $group, $prompt, $send);
     }

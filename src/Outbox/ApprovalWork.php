@@ -64,7 +64,7 @@ final class ApprovalWork
 
     private static function recoverClaims(): void
     {
-        $cutoff = now()->subSeconds(self::CLAIM_TIMEOUT_SECONDS)->format((new GovernanceOutboxMessage)->getDateFormat());
+        $cutoff = now()->utc()->subSeconds(self::CLAIM_TIMEOUT_SECONDS)->format((new GovernanceOutboxMessage)->getDateFormat());
         $candidates = self::staleClaims($cutoff);
         $candidates->getQuery()->whereIn('invocation_row_id', GovernanceInvocation::query()
             ->where('status', 'pending_approval')->select('id'))->useWritePdo();
