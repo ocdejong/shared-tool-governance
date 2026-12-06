@@ -86,6 +86,23 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
         return new InvocationContext(new Scope('permission-tree-example', $this->workspace), $this->viewer, 'settings-demo', [$this->viewer]);
     }
 
+    public function registerSender(ToolRegistry $tools): void
+    {
+        $tools->register(new ToolDefinition(
+            name: 'send',
+            version: '1',
+            actionKey: 'email.send',
+            inputSchema: ['type' => 'object', 'additionalProperties' => false],
+            normalizeArguments: static fn (array $arguments): array => $arguments === []
+                ? [] : throw new InvalidArgumentException('The sender uses a fixed fixture message.'),
+            resolveTargets: static fn () => [new ResourceReference('sender', 'household')],
+            executorId: self::class,
+            effect: 'Record a simulated send from the household sender',
+            resultSchema: ['type' => 'object'],
+            approvalPreview: static fn (Invocation $call) => new ApprovalPreview($call->reason, 'Send a fixture message'),
+        ));
+    }
+
     public function forInvocation(Scope $scope, string $invocationId): ?InvocationContext
     {
         $requester = Cache::get('permission-tree.request.'.$invocationId);
@@ -101,22 +118,36 @@ final class PermissionTreeServiceProvider extends ServiceProvider implements App
 
     public function ownerOf(Scope $scope, ResourceReference $resource): ?OwnerReference
     {
+        if ($scope->equals($this->current()->scope) && $resource->type === 'sender' && $resource->id === 'household') {
+            return new OwnerReference(OwnerType::WORKSPACE, $scope->workspaceId);
+        }
+
         return $resource->type === 'calendar' && $this->isMember($scope, $resource->id)
             ? new OwnerReference(OwnerType::PERSON, $resource->id) : null;
     }
 
     public function canManageRules(Scope $scope, string $personId, ResourceReference $resource, OwnerReference $owner): bool
     {
-        return $this->ownerOf($scope, $resource) == $owner && $personId === $owner->id;
+        return $personId === $this->approverFor($scope, $resource, $owner);
     }
 
     public function approverFor(Scope $scope, ResourceReference $resource, OwnerReference $owner): ?string
     {
-        return $this->ownerOf($scope, $resource) == $owner ? $owner->id : null;
+        if ($this->ownerOf($scope, $resource) != $owner) {
+            return null;
+        }
+
+        return $owner->type === OwnerType::WORKSPACE ? 'pauline' : $owner->id;
     }
 
     public function execute(Invocation $frozenCall, array $approvedTargets): ExecutionResult
     {
+        if ($frozenCall->toolName === 'send' && $approvedTargets == [new ResourceReference('sender', 'household')]) {
+            $this->executions++;
+
+            return new ExecutionResult(ExecutionStatus::SUCCEEDED, ['accepted' => true]);
+        }
+
         $calendar = $frozenCall->arguments['calendar'];
         if ($approvedTargets != [new ResourceReference('calendar', $calendar)]) {
             return new ExecutionResult(ExecutionStatus::FAILED);

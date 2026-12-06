@@ -103,6 +103,29 @@ Both methods use `ResourceRules` management authorization, including when a cust
 
 In an HTTP host, validate input and convert verdict strings to `Verdict` values before calling `update()`. Map `RuleAccessDenied` to HTTP 403 and `StaleRuleRevision` to HTTP 409, then reload the tree. The package supplies no routes or frontend. Hosts replacing `RuleEvaluator` can use the same tree interface to display their effective policy alongside saved settings.
 
+## Edit a permissions file
+
+`PermissionTree::readFile($scope, $resource)` returns editable JSON for the selected resource. It exports the saved revision, enabled flag and explicit settings for keys in the current tree.
+
+```json
+{
+  "resource": {"type": "calendar", "id": "pauline"},
+  "revision": 0,
+  "enabled": true,
+  "rules": {
+    "calendar.availability": "allow",
+    "calendar.events": "ask",
+    "calendar.events.delete": "deny"
+  }
+}
+```
+
+Pass the edited JSON to `PermissionTree::applyFile($scope, $resource, $json)`. Derive the scope and selected resource from trusted host state. The file's resource type and ID must match that selection. Exports and imports require the same resource management authorization as tree reads and updates.
+
+The file replaces explicit settings for keys in the current tree. Omit a key to use its parent, or use an empty object to clear all editable overrides. Stored keys outside the tree survive. File values are `allow`, `ask` and `deny`. The built-in evaluator treats `ask` as `DELEGATE`. A successful import returns the updated tree snapshot and advances the same revision used by `update()`. Reload the file before editing again.
+
+Malformed files, unknown keys, invalid verdicts and resource mismatches raise `InvalidArgumentException`. Stale revisions raise `StaleRuleRevision` and unauthorized resources raise `RuleAccessDenied`. A rejected import leaves the saved settings and revision intact.
+
 ## Dispatch the registered tool
 
 ```php
@@ -119,7 +142,7 @@ $result = app(Governance::class)->call(
 
 Dispatch checks the exact registered tool and resolved resources. With a valid trusted context and one target, `ALLOW` executes, `DELEGATE` returns `pending_approval`, and `DENY` refuses the call. Use a fresh invocation ID for a new request after an edit. Retrying the allowed request with its original ID and inputs reports its stored outcome with a null result and does not execute again. See [host integration](integration.md) for approval delivery and resumption contracts.
 
-## Run Pauline's example
+## Run the permissions file example
 
 From this repository, after committing the changes:
 
@@ -127,7 +150,7 @@ From this repository, after committing the changes:
 bin/consumer-smoke --permission-tree HEAD
 ```
 
-This installs the selected package revision into a disposable Laravel 13 consumer, migrates, caches config and runs the [example script](../examples/permission-tree/permission-tree.php). It prints Pauline's Calendar as Ask me, Availability as Allow, Events and Reschedule as inherited Ask me, and Delete as Deny. It then allows Reschedule and clears that override. Each edit is followed by a fresh dispatch. It checks the original allowed invocation's retry, one executor call, and Tom's unchanged settings and calendar. The smoke command also checks rollback and upgrade from the package seam. CI runs this with the two-owner demo using `--demo --permission-tree`.
+This installs the selected package revision into a disposable Laravel 13 consumer, migrates, caches config and runs the [example script](../examples/permission-tree/permission-tree.php). It applies a private Calendar file with availability allowed, changes requiring approval and deletion denied. It checks the registered names and verdicts in discovery, then dispatches the tools. Retrying the allowed invocation produces one total execution. After an edit, discovery and a fresh invocation both deny availability. The example also applies a household sender file and checks that discovery and dispatch both require approval to send. The smoke command checks rollback and upgrade from the package seam. CI runs it with the two-owner demo using `--demo --permission-tree`.
 
 To run it in your own disposable Laravel app after installing the package and running migrations, use a generated `APP_KEY`, SQLite, `CACHE_STORE=database` and `QUEUE_CONNECTION=database`:
 
@@ -139,4 +162,4 @@ php artisan config:cache
 php permission-tree.php
 ```
 
-The example uses fixture identities, synthetic calendar state and a local private card adapter. Outbound HTTP is blocked. Pending requests stay pending; the sequence demonstrates settings and dispatch, without submitting approval replies. Real settings screens must bind `TrustedInvocationContext` to authenticated host state.
+The example uses fixture identities, synthetic calendar and sender data, and a local private card adapter. Outbound HTTP is blocked. Approval requests stay pending. Real settings screens must bind `TrustedInvocationContext` to authenticated host state.
