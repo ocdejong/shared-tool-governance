@@ -24,6 +24,8 @@ final class ApprovalStore
 {
     public const int LIFETIME_MINUTES = 15;
 
+    private const int RETRY_FLOOR_MINUTES = 10;
+
     /** @param array<int, Requirement> $requirements */
     public static function stage(GovernanceInvocation $row, FrozenCall $frozen, array $requirements): void
     {
@@ -218,6 +220,20 @@ final class ApprovalStore
     {
         return $row->getAttribute('approval_expires_at')
             ?? $row->getAttribute('created_at')->copy()->addMinutes(self::LIFETIME_MINUTES);
+    }
+
+    public static function retryUntil(?int $rowId): CarbonInterface
+    {
+        $floor = now()->addMinutes(self::RETRY_FLOOR_MINUTES);
+        if ($rowId === null) {
+            return $floor;
+        }
+
+        $query = GovernanceInvocation::query();
+        $query->getQuery()->useWritePdo();
+        $row = $query->find($rowId);
+
+        return $row === null ? $floor : max($floor, self::expiresAt($row));
     }
 
     public static function move(GovernanceInvocation $row, string $status): void
