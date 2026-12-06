@@ -12,9 +12,16 @@ use Ocdejong\SharedToolGovernance\Models\GovernanceInvocation;
 use Ocdejong\SharedToolGovernance\Outbox\ApprovalWork;
 use Ocdejong\SharedToolGovernance\Tests\Approvals\ApprovalHost;
 
+use function Orchestra\Testbench\default_migration_path;
+
 beforeEach(function (): void {
-    $this->loadLaravelMigrations();
-    $this->loadMigrationsFrom(dirname(__DIR__, 2).'/database/migrations');
+    $this->beforeApplicationDestroyed(function (): void {
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
+    });
+    expect(Artisan::call('migrate', [
+        '--realpath' => true,
+        '--path' => [default_migration_path(), dirname(__DIR__, 2).'/database/migrations'],
+    ]))->toBe(0, Artisan::output());
     config([
         'cache.default' => 'array',
         'queue.default' => 'database',

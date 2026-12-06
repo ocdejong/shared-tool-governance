@@ -45,10 +45,10 @@ it('lists the host schedule when the package schedule is disabled', function ():
 });
 
 it('expires an overdue approval on the first hourly recovery run after its deadline', function (): void {
-    expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     $this->beforeApplicationDestroyed(function (): void {
-        expect(Artisan::call('migrate:rollback'))->toBe(0, Artisan::output());
+        expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
+    expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     Queue::fake();
     config(['shared-tool-governance.schedule.recover_approvals' => '0 * * * *']);
 
