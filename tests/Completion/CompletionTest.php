@@ -16,16 +16,18 @@ use Ocdejong\SharedToolGovernance\Jobs\DeliverCompletion;
 use Ocdejong\SharedToolGovernance\Jobs\ResumeApproval;
 use Ocdejong\SharedToolGovernance\Tests\Approvals\ApprovalHost;
 
+use function Orchestra\Testbench\default_migration_path;
+
 beforeEach(function (): void {
     expect(Artisan::call('migrate'))->toBe(0, Artisan::output());
     $this->beforeApplicationDestroyed(static function (): void {
         expect(Artisan::call('db:wipe', ['--force' => true]))->toBe(0, Artisan::output());
     });
-    Queue::fake()->serializeAndRestore();
 });
 
 function approveForCompletion(): ResumeApproval
 {
+    Queue::fake()->serializeAndRestore();
     $host = new ApprovalHost;
     $host->bind();
     expect(app(Authorizer::class)->authorize($host->call())->jsonSerialize())
@@ -36,6 +38,51 @@ function approveForCompletion(): ResumeApproval
 
     return Queue::pushed(ResumeApproval::class)->sole();
 }
+
+it('queues completion with a 60-second timeout and delivers a legacy payload once', function (): void {
+    expect(Artisan::call('migrate', ['--realpath' => true, '--path' => [default_migration_path()]]))
+        ->toBe(0, Artisan::output());
+    config([
+        'queue.default' => 'database',
+        'queue.connections.database' => [
+            'driver' => 'database',
+            'connection' => 'testing',
+            'table' => 'jobs',
+            'queue' => 'default',
+            'retry_after' => 90,
+        ],
+        'queue.failed.driver' => 'null',
+    ]);
+    $host = new ApprovalHost;
+    $host->bind();
+    $delivery = Mockery::mock(CompletionHandler::class);
+    app()->instance(CompletionHandler::class, $delivery);
+    expect(app(Authorizer::class)->authorize($host->call())->status)->toBe('pending_approval');
+
+    $options = ['--once' => true, '--sleep' => 0];
+    expect(Artisan::call('queue:work', $options))->toBe(0, Artisan::output());
+    expect($host->decideFromInbox('alice'))->toBeTrue();
+    expect(Artisan::call('queue:work', $options))->toBe(0, Artisan::output());
+
+    $job = Queue::pop();
+    expect($job)->not->toBeNull();
+    assert($job !== null);
+    $payload = $job->payload();
+    expect($payload['data']['commandName'])->toBe(DeliverCompletion::class)
+        ->and($payload['timeout'])->toBe(60);
+
+    $delivery->shouldReceive('completed')->once()->withArgs(
+        fn (Scope $scope, string $invocationId, ExecutionResult $result): bool => $scope->equals($host->context->scope)
+            && $invocationId === 'visit'
+            && $result->status === ExecutionStatus::SUCCEEDED,
+    );
+    $job->delete();
+    $payload['timeout'] = null;
+    Queue::pushRaw(json_encode($payload, JSON_THROW_ON_ERROR));
+    expect(Artisan::call('queue:work', $options))->toBe(0, Artisan::output());
+    expect(Queue::size())->toBe(0)
+        ->and($host->executions)->toHaveCount(1);
+});
 
 it('queues a committed delegated result and retries only its delivery', function (bool $timeout): void {
     $resume = approveForCompletion();
