@@ -14,6 +14,7 @@ Bind the services in a Laravel service provider. Package class names below are r
 | `Contracts\TrustedInvocationContext` | Return an authenticated `Data\InvocationContext` from `current()` with the host scope, workspace, requester, runtime and intended audience. Derive these values from trusted host state. |
 | `Contracts\ToolExecutor` | Bind each executor by its tool's `executorId`. `execute($frozenCall, $approvedTargets)` receives normalized arguments and approved targets. Treat the reason as audit data. |
 | `Contracts\ApproverPolicy` | Optional. Return an `ApprovalRule` with eligible people and an `ApprovalMode` for each owner requirement. Return `null` to use `ResourceAuthority::approverFor()`. |
+| `Contracts\ApprovalDeadline` | Optional. Implement `for(Scope $scope, string $invocationId): ?DateTimeInterface` to read an eligible request's deadline from trusted host state. Return `null` to use the package lifetime. |
 | `Contracts\ApprovalNotifier` | For private approval, deliver the message only to the designated person. Preserve the delivery ID as the approval ID and return the same nonempty card ID on retries. |
 | `Contracts\GroupApprovalChannel` | Optional. For an `any` requirement, select an authorized chat and supply a preview safe for everyone in it. Return `null` for private delivery. Recheck disclosure in `allowsDisclosure()` at delivery and return the original card ID on retries. |
 | `Contracts\ResumptionContext` | For delegation, implement `forInvocation($scope, $invocationId)` to recover current trusted context from a persisted host request in a fresh worker. Return `null` if the request is gone or invalid. |
@@ -38,6 +39,10 @@ Hosts that compose the lower-level APIs can build a `Data\Invocation`, call `Aut
 Return `Data\ExecutionResult` from the executor. If the downstream outcome is uncertain, record it as `unknown` and reconcile with the provider before retrying the operation. The original requester in the same runtime can use `GrantService::recordOutcome($invocationId, $outcome, $providerReference)` to reconcile a redeemed call. The provider reference is optional.
 
 ## Approve a delegated call
+
+The package looks up an explicit deadline when it first authorizes a call as `pending_approval`. Use the scope and invocation ID to look up a persisted request whose deadline the user authorized. Tool arguments have no role in this lookup. With no binding or a `null` result, the package uses `approval_lifetime_minutes` (15 by default).
+
+Return a deadline at whole-second precision, strictly after issuance and at most 48 hours later. Set `approval_deadline_max_minutes` to a smaller value to shorten that window. The package raises `Approvals\ApprovalSetupError` before writing any invocation or approval work if the deadline falls outside the window or the database format cannot preserve its instant. For example, an offset-free SQLite timestamp can lose the distinction between two occurrences of the same local time when clocks go back. Replay, reply handling and workers use the stored deadline.
 
 For a deliverable `pending_approval` request, the package stages cards atomically. Each independent owner's requirement must pass. In `any`, the first eligible person's approve or decline decides that requirement. In `all`, each eligible person must approve and a decline ends the call. The package freezes the mode, eligible voters, exact call and intended audience. A person can vote for only one requirement within a call. When the call names Olivier and Pauline separately, each must consent for themselves. Combined legacy cards expire without execution.
 
